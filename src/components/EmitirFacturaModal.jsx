@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { X, Loader2, FileCheck, Mail, Plus, AlertTriangle, CheckCircle2, RefreshCw, FlaskConical } from 'lucide-react';
+import { X, Loader2, FileCheck, Mail, Plus, AlertTriangle, CheckCircle2, RefreshCw, FlaskConical, FileDown, Send } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { monedaActual } from '@/utils/empresa';
 import { llamarFacturacion, correoValido, CORREO_DE_RELLENO } from '@/utils/facturaElectronica';
@@ -20,6 +20,20 @@ const compradorInicial = (order, clients) => {
   };
 };
 
+const descargarArchivo = ({ nombre, tipo, contenido }) => {
+  const bytes = Uint8Array.from(atob(contenido), c => c.charCodeAt(0));
+  const url = URL.createObjectURL(new Blob([bytes], { type: tipo }));
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = nombre;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 10000);
+};
+
+const fechaHora = (iso) => (iso ? new Date(iso).toLocaleString('es-EC', { day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' }) : '');
+
 const Campo = ({ etiqueta, children }) => (
   <label className="block space-y-1">
     <span className="text-xs font-bold text-slate-500 uppercase">{etiqueta}</span>
@@ -29,7 +43,8 @@ const Campo = ({ etiqueta, children }) => (
 const estiloInput = "w-full h-10 border border-slate-300 rounded-md px-3 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500 disabled:bg-slate-100";
 
 // Ventana de confirmación antes de emitir la factura electrónica: el vendedor revisa y corrige los datos del cliente y los correos.
-const EmitirFacturaModal = ({ order, clients, estado, onClose, onEmitida }) => {
+// Con `facturaExistente` ({ id, numero }) abre la factura ya autorizada de la orden: descargar el PDF / XML y enviarla por correo.
+const EmitirFacturaModal = ({ order, clients, estado, onClose, onEmitida, facturaExistente = null }) => {
   const inicial = useRef(compradorInicial(order, clients)).current;
   const [comprador, setComprador] = useState({ identificacion: inicial.identificacion, razonSocial: inicial.razonSocial, direccion: inicial.direccion, telefono: inicial.telefono });
   const [consumidorFinal, setConsumidorFinal] = useState(!inicial.identificacion);
@@ -39,8 +54,26 @@ const EmitirFacturaModal = ({ order, clients, estado, onClose, onEmitida }) => {
   const [cargandoVista, setCargandoVista] = useState(false);
   const [problema, setProblema] = useState(null);
   const [emitiendo, setEmitiendo] = useState(false);
-  const [resultado, setResultado] = useState(null);
+  const [resultado, setResultado] = useState(facturaExistente?.id ? { factura_id: facturaExistente.id, numero: facturaExistente.numero, estado: 'CARGANDO' } : null);
+  const [descargando, setDescargando] = useState(null);
+  const [enviando, setEnviando] = useState(false);
+  const [envio, setEnvio] = useState(null);
   const enPruebas = estado?.ambiente !== 'PRODUCCIÓN';
+  const conCorreo = !!estado?.correo;
+
+  useEffect(() => {
+    if (!facturaExistente?.id) return undefined;
+    let vivo = true;
+    llamarFacturacion({ accion: 'consultar', factura_id: facturaExistente.id })
+      .then(r => {
+        if (!vivo) return;
+        setResultado(r);
+        if (r.correos?.length) setCorreos(r.correos);
+        if (r.correoEstado) setEnvio({ enviado: r.correoEstado === 'ENVIADO', destinos: r.correos, fecha: r.correoEnviadoAt, error: r.correoEstado === 'ERROR' ? r.correoDetalle : null });
+      })
+      .catch(e => { if (vivo) { setResultado(null); setProblema({ mensaje: e.message }); } });
+    return () => { vivo = false; };
+  }, [facturaExistente?.id]);
 
   const datosEnvio = () => ({
     orden_id: order.id,
@@ -50,6 +83,7 @@ const EmitirFacturaModal = ({ order, clients, estado, onClose, onEmitida }) => {
 
   // Vista previa calculada por el mismo servicio que emite: lo que se ve es lo que sale en la factura.
   useEffect(() => {
+    if (facturaExistente?.id || resultado) return undefined;
     let vivo = true;
     const t = setTimeout(async () => {
       setCargandoVista(true);
@@ -63,7 +97,7 @@ const EmitirFacturaModal = ({ order, clients, estado, onClose, onEmitida }) => {
       }
     }, 600);
     return () => { vivo = false; clearTimeout(t); };
-  }, [comprador, consumidorFinal, correos.join(',')]);
+  }, [comprador, consumidorFinal, correos.join(','), !!resultado]);
 
   const agregarCorreo = () => {
     const c = correoNuevo.trim().toLowerCase();
@@ -78,6 +112,7 @@ const EmitirFacturaModal = ({ order, clients, estado, onClose, onEmitida }) => {
     try {
       const r = await llamarFacturacion({ accion: 'emitir', ...datosEnvio() });
       setResultado(r);
+      if (r.correo) setEnvio({ ...r.correo, fecha: r.correo.enviado ? new Date().toISOString() : null });
       if (r.estado === 'AUTORIZADO') onEmitida?.(r);
     } catch (e) {
       setProblema({ mensaje: e.message, errores: e.errores });
@@ -93,6 +128,7 @@ const EmitirFacturaModal = ({ order, clients, estado, onClose, onEmitida }) => {
     try {
       const r = await llamarFacturacion({ accion: 'consultar', factura_id: resultado.factura_id });
       setResultado(r);
+      if (r.correo) setEnvio({ ...r.correo, fecha: r.correo.enviado ? new Date().toISOString() : null });
       if (r.estado === 'AUTORIZADO') onEmitida?.(r);
     } catch (e) {
       setProblema({ mensaje: e.message, errores: e.errores });
@@ -101,15 +137,58 @@ const EmitirFacturaModal = ({ order, clients, estado, onClose, onEmitida }) => {
     }
   };
 
+  const descargar = async (tipo) => {
+    setDescargando(tipo);
+    setProblema(null);
+    try {
+      descargarArchivo(await llamarFacturacion({ accion: 'descargar', factura_id: resultado.factura_id, tipo }));
+    } catch (e) {
+      setProblema({ mensaje: e.message });
+    } finally {
+      setDescargando(null);
+    }
+  };
+
+  const enviarCorreo = async () => {
+    setEnviando(true);
+    setProblema(null);
+    try {
+      const r = await llamarFacturacion({ accion: 'enviar_correo', factura_id: resultado.factura_id, correos });
+      setEnvio({ ...r, fecha: new Date().toISOString() });
+    } catch (e) {
+      setEnvio({ enviado: false, error: e.message });
+    } finally {
+      setEnviando(false);
+    }
+  };
+
+  const editorCorreos = (
+    <>
+      <div className="flex flex-wrap gap-2">
+        {correos.map(c => (
+          <span key={c} className="inline-flex items-center gap-1 bg-blue-50 border border-blue-200 text-blue-800 rounded-full pl-3 pr-1 py-1 text-sm">
+            {c}
+            <button onClick={() => setCorreos(correos.filter(x => x !== c))} className="p-0.5 rounded-full hover:bg-blue-100" aria-label={`Quitar ${c}`}><X className="h-3.5 w-3.5" /></button>
+          </span>
+        ))}
+        {!correos.length && <span className="text-sm text-amber-700">Sin correo: la factura no se le envía al cliente.</span>}
+      </div>
+      <div className="flex gap-2">
+        <input className={estiloInput} type="email" placeholder="otro@correo.com" value={correoNuevo} onChange={e => setCorreoNuevo(e.target.value)} onKeyDown={e => { if (e.key === 'Enter') { e.preventDefault(); agregarCorreo(); } }} />
+        <Button type="button" variant="outline" onClick={agregarCorreo} disabled={!correoNuevo.trim()} className="gap-1 shrink-0"><Plus className="h-4 w-4" /> Agregar</Button>
+      </div>
+    </>
+  );
+
   const totales = vista?.totales;
   const iva = (totales?.impuestos || []).reduce((s, i) => s + (Number(i.valor) || 0), 0);
   const listoParaEmitir = !!vista && !cargandoVista && !emitiendo;
 
   return (
-    <div className="fixed inset-0 z-[80] bg-black/60 flex items-center justify-center p-4 print:hidden" onClick={() => !emitiendo && onClose()}>
+    <div className="fixed inset-0 z-[80] bg-black/60 flex items-center justify-center p-4 print:hidden" onClick={() => !emitiendo && !enviando && onClose()}>
       <div className="bg-white w-full max-w-3xl max-h-[95vh] flex flex-col rounded-xl shadow-2xl overflow-hidden" onClick={e => e.stopPropagation()}>
         <div className="bg-slate-800 text-white px-5 py-4 flex items-center justify-between shrink-0">
-          <h3 className="font-bold text-lg flex items-center gap-2"><FileCheck className="h-5 w-5 text-emerald-400" /> Emitir factura electrónica · Orden #{String(order.order_number || order.id).padStart(7, '0')}</h3>
+          <h3 className="font-bold text-lg flex items-center gap-2"><FileCheck className="h-5 w-5 text-emerald-400" /> {facturaExistente?.id ? `Factura electrónica ${facturaExistente.numero || ''}` : 'Emitir factura electrónica'} · Orden #{String(order.order_number || order.id).padStart(7, '0')}</h3>
           <button onClick={onClose} disabled={emitiendo} className="p-1 rounded hover:bg-slate-700" aria-label="Cerrar"><X className="h-5 w-5" /></button>
         </div>
 
@@ -120,13 +199,24 @@ const EmitirFacturaModal = ({ order, clients, estado, onClose, onEmitida }) => {
         )}
 
         <div className="p-5 overflow-y-auto space-y-5">
-          {resultado ? (
+          {resultado?.estado === 'CARGANDO' ? (
+            <p className="text-slate-500 flex items-center gap-2"><Loader2 className="h-4 w-4 animate-spin" /> Cargando la factura…</p>
+          ) : resultado ? (
+            <>
             <div className={`rounded-lg border p-4 ${resultado.estado === 'AUTORIZADO' ? 'bg-emerald-50 border-emerald-300' : ['EN PROCESO', 'NO ENVIADA'].includes(resultado.estado) ? 'bg-amber-50 border-amber-300' : 'bg-red-50 border-red-300'}`}>
               {resultado.estado === 'AUTORIZADO' ? (
                 <div className="space-y-1">
                   <p className="font-bold text-emerald-800 flex items-center gap-2 text-lg"><CheckCircle2 className="h-5 w-5" /> Factura {resultado.numero} autorizada por el SRI</p>
                   <p className="text-sm text-emerald-900">Autorización: <span className="font-mono break-all">{resultado.numeroAutorizacion}</span></p>
-                  <p className="text-sm text-emerald-900">{enPruebas ? 'Era una prueba: la orden no cambia.' : 'El número de factura ya quedó escrito en la orden.'}</p>
+                  {!facturaExistente?.id && <p className="text-sm text-emerald-900">{enPruebas ? 'Era una prueba: la orden no cambia.' : 'El número de factura ya quedó escrito en la orden.'}</p>}
+                  <div className="flex flex-wrap gap-2 pt-2">
+                    <Button onClick={() => descargar('pdf')} disabled={!!descargando} className="bg-emerald-600 hover:bg-emerald-700 text-white gap-2">
+                      {descargando === 'pdf' ? <Loader2 className="h-4 w-4 animate-spin" /> : <FileDown className="h-4 w-4" />} Descargar PDF
+                    </Button>
+                    <Button variant="outline" onClick={() => descargar('xml')} disabled={!!descargando} className="bg-white gap-2">
+                      {descargando === 'xml' ? <Loader2 className="h-4 w-4 animate-spin" /> : <FileDown className="h-4 w-4" />} Descargar XML
+                    </Button>
+                  </div>
                 </div>
               ) : ['EN PROCESO', 'NO ENVIADA'].includes(resultado.estado) ? (
                 <div className="space-y-2">
@@ -143,7 +233,33 @@ const EmitirFacturaModal = ({ order, clients, estado, onClose, onEmitida }) => {
                 </div>
               )}
             </div>
-          ) : (
+
+            {resultado.estado === 'AUTORIZADO' && (
+              <div className="space-y-2">
+                <h4 className="font-bold text-slate-700 flex items-center gap-2"><Mail className="h-4 w-4" /> Envío por correo</h4>
+                {envio?.enviado && (
+                  <p className="text-sm text-emerald-800 bg-emerald-50 border border-emerald-200 rounded-md px-3 py-2 flex gap-2"><CheckCircle2 className="h-4 w-4 shrink-0 mt-0.5" />
+                    Enviada a {(envio.destinos || []).join(', ')}{envio.fecha ? ` el ${fechaHora(envio.fecha)}` : ''}.</p>
+                )}
+                {envio && !envio.enviado && envio.error && envio.error !== 'Sin correos' && (
+                  <p className="text-sm text-red-800 bg-red-50 border border-red-200 rounded-md px-3 py-2 flex gap-2"><AlertTriangle className="h-4 w-4 shrink-0 mt-0.5" />
+                    No se pudo enviar el correo: {envio.error}. La factura sí está autorizada; puedes intentarlo de nuevo.</p>
+                )}
+                {conCorreo ? (
+                  <>
+                    {editorCorreos}
+                    <Button onClick={enviarCorreo} disabled={enviando || !correos.length} className="bg-blue-600 hover:bg-blue-700 text-white gap-2">
+                      {enviando ? <Loader2 className="h-4 w-4 animate-spin" /> : <Send className="h-4 w-4" />} {envio?.enviado ? 'Enviar de nuevo' : 'Enviar por correo'}{enPruebas ? ' (prueba)' : ''}
+                    </Button>
+                    {enPruebas && <p className="text-xs text-slate-500">En modo pruebas el correo dice "PRUEBA" en el asunto. Envíalo a tu propio correo, no al cliente.</p>}
+                  </>
+                ) : (
+                  <p className="text-sm text-slate-500">El envío por correo todavía no está activado: descarga el PDF y envíalo tú.</p>
+                )}
+              </div>
+            )}
+            </>
+          ) : facturaExistente?.id ? null : (
             <>
               <div className="space-y-3">
                 <div className="flex items-center justify-between">
@@ -173,20 +289,12 @@ const EmitirFacturaModal = ({ order, clients, estado, onClose, onEmitida }) => {
 
               <div className="space-y-2">
                 <h4 className="font-bold text-slate-700 flex items-center gap-2"><Mail className="h-4 w-4" /> Correos a los que se envía la factura</h4>
-                <div className="flex flex-wrap gap-2">
-                  {correos.map(c => (
-                    <span key={c} className="inline-flex items-center gap-1 bg-blue-50 border border-blue-200 text-blue-800 rounded-full pl-3 pr-1 py-1 text-sm">
-                      {c}
-                      <button onClick={() => setCorreos(correos.filter(x => x !== c))} className="p-0.5 rounded-full hover:bg-blue-100" aria-label={`Quitar ${c}`}><X className="h-3.5 w-3.5" /></button>
-                    </span>
-                  ))}
-                  {!correos.length && <span className="text-sm text-amber-700">Sin correo: la factura se emite igual, pero no se le envía al cliente.</span>}
-                </div>
-                <div className="flex gap-2">
-                  <input className={estiloInput} type="email" placeholder="otro@correo.com" value={correoNuevo} onChange={e => setCorreoNuevo(e.target.value)} onKeyDown={e => { if (e.key === 'Enter') { e.preventDefault(); agregarCorreo(); } }} />
-                  <Button type="button" variant="outline" onClick={agregarCorreo} disabled={!correoNuevo.trim()} className="gap-1 shrink-0"><Plus className="h-4 w-4" /> Agregar</Button>
-                </div>
-                <p className="text-xs text-slate-400">Los correos quedan guardados con la factura. El envío automático del PDF por correo se activa en la siguiente etapa.</p>
+                {editorCorreos}
+                <p className="text-xs text-slate-400">
+                  {!conCorreo ? 'Los correos quedan guardados con la factura (el envío por correo todavía no está activado).'
+                    : enPruebas ? 'En modo pruebas no se envía sola: al terminar puedes enviarla a tu correo con "Enviar por correo".'
+                      : 'Al autorizarse, la factura (PDF y XML) se envía sola a estos correos.'}
+                </p>
               </div>
 
               <div className="space-y-2">
@@ -234,8 +342,8 @@ const EmitirFacturaModal = ({ order, clients, estado, onClose, onEmitida }) => {
         </div>
 
         <div className="bg-slate-100 border-t border-slate-200 px-5 py-3 flex justify-end gap-3 shrink-0">
-          <Button variant="outline" onClick={onClose} disabled={emitiendo} className="bg-white">{resultado ? 'Cerrar' : 'Cancelar'}</Button>
-          {!resultado && (
+          <Button variant="outline" onClick={onClose} disabled={emitiendo || enviando} className="bg-white">{resultado ? 'Cerrar' : 'Cancelar'}</Button>
+          {!resultado && !facturaExistente?.id && (
             <Button onClick={emitir} disabled={!listoParaEmitir} className="bg-emerald-600 hover:bg-emerald-700 text-white gap-2 min-w-[200px]">
               {emitiendo ? <><Loader2 className="h-4 w-4 animate-spin" /> Enviando al SRI…</> : <><FileCheck className="h-4 w-4" /> Confirmar y emitir</>}
             </Button>

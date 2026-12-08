@@ -109,17 +109,16 @@ const UserManagement = () => {
       } else {
         if (!formData.password) throw new Error("La contraseña es obligatoria");
         
-        const emailFalso = `${formData.username.trim().replace(/\s+/g, '')}${DOMINIO_INTERNO}`;
-        
-        const { error } = await supabase.auth.signUp({
-          email: emailFalso,
-          password: formData.password,
-          options: {
-            data: { full_name: formData.fullName, role: formData.role }
-          }
+        // La cuenta la crea el servidor (función admin-usuarios), que revisa que quien la pide sea Administrador:
+        // el registro público está cerrado.
+        const { error } = await supabase.functions.invoke('admin-usuarios', {
+          body: { accion: 'crear', usuario: formData.username, clave: formData.password, nombre: formData.fullName, rol: formData.role }
         });
-
-        if (error) throw error;
+        if (error) {
+          let detalle = null;
+          try { detalle = await error.context.json(); } catch (e) { /* sin detalle */ }
+          throw new Error(detalle?.error || 'No se pudo crear el usuario. Intenta de nuevo.');
+        }
         toast({ title: "Usuario Creado", description: `Usuario: ${formData.username}` });
       }
 

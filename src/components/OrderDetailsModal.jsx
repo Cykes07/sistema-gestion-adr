@@ -1178,7 +1178,9 @@ const OrderDetailsModal = ({ order, user, staffUsers = [], clients = [], orders 
                                     <span className="text-xs font-bold text-indigo-700 bg-indigo-50 px-2 py-0.5 rounded border border-indigo-200 flex items-center gap-1 shadow-sm"
                                         title={facturaElectronica ? `Factura electrónica autorizada por el SRI${facturaElectronica.numeroAutorizacion ? ` · Autorización ${facturaElectronica.numeroAutorizacion}` : ''}` : undefined}>
                                         <FileText className="h-3 w-3" /> {nroFacturaDisplay}
-                                        {facturaElectronica && <span className="ml-1 text-[10px] font-bold text-emerald-700 bg-emerald-50 border border-emerald-200 rounded px-1">ELECTRÓNICA ✓</span>}
+                                        {facturaElectronica && (facturacion && facturaElectronica.id && (isAdmin || isVendedor)
+                                            ? <button type="button" onClick={abrirFacturaElectronica} className="ml-1 text-[10px] font-bold text-emerald-700 bg-emerald-50 border border-emerald-200 hover:bg-emerald-100 rounded px-1 underline-offset-2 hover:underline" title="Descargar el PDF / XML o enviarla por correo">ELECTRÓNICA ✓ · PDF</button>
+                                            : <span className="ml-1 text-[10px] font-bold text-emerald-700 bg-emerald-50 border border-emerald-200 rounded px-1">ELECTRÓNICA ✓</span>)}
                                     </span>
                                 ) : (
                                     <span className="text-xs font-medium text-slate-400 italic flex items-center gap-1">
@@ -1707,6 +1709,7 @@ const OrderDetailsModal = ({ order, user, staffUsers = [], clients = [], orders 
                 estado={facturacion}
                 onClose={() => setFacturaModalOrden(null)}
                 onEmitida={alEmitirFactura}
+                facturaExistente={facturaElectronica?.id ? facturaElectronica : null}
             />
         )}
 
