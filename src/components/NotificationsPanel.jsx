@@ -7,6 +7,7 @@ import { isUserInList } from '@/utils/userMatch';
 import { cn } from '@/lib/utils';
 import { createPortal } from 'react-dom';
 import StatusBadge from './StatusBadge';
+import { cambioDeEstado } from '@/utils/historialEstados';
 
 // 🔧 Devuelve las fotos de comprobante de UN pago de una orden, para verlas directo desde
 // "Pagos por Verificar" sin abrir la orden. Clave: 'anticipo' | 'saldo' | 'abono_<i>'.
@@ -579,6 +580,11 @@ const NotificationsPanel = ({
   };
 
   const workItems = getWorkItems();
+  // Admin: finalizadas por archivar, de la más antigua a la más reciente. Las finalizadas antes de guardar la hora van primero.
+  const momentoFinalizada = (o) => (o.finalizada_at ? new Date(o.finalizada_at).getTime() : 0);
+  const bandejaTrabajo = isAdmin
+      ? [...workItems].sort((a, b) => momentoFinalizada(a) - momentoFinalizada(b) || Number(a.order_number || a.id) - Number(b.order_number || b.id))
+      : workItems;
   // 🔧 CAMBIO 10 (Fase 2): + órdenes en VERIFICACIÓN esperando checks del Admin.
   const totalCount = realtimeEvents.length + workItems.length + pendingVales.length + (isAdmin ? (orders || []).filter(o => !ordenesFinalizadasLocal.includes(o.id) && (o.status === 'VERIFICACIÓN' || ordenTienePagoPorVerificar(o))).length : 0);
 
@@ -832,7 +838,7 @@ const NotificationsPanel = ({
       setFinalizandoOrden(order.id);
       try {
           // .eq('status', 'VERIFICACIÓN'): si otra persona ya la movió, no se pisa nada
-          const { error } = await supabase.from('ordenes').update({ status: 'FINALIZADA' }).eq('id', order.id).eq('status', 'VERIFICACIÓN');
+          const { error } = await supabase.from('ordenes').update({ ...cambioDeEstado(order, 'FINALIZADA', user), finalizada_at: new Date().toISOString() }).eq('id', order.id).eq('status', 'VERIFICACIÓN');
           if (error) throw error;
           setOrdenesFinalizadasLocal(prev => [...prev, order.id]);
       } catch (error) {
@@ -1453,12 +1459,12 @@ const NotificationsPanel = ({
                                         <th className="px-4 py-3">Orden</th>
                                         <th className="px-4 py-3">Cliente</th>
                                         <th className="px-4 py-3">Detalle / Proyecto</th>
-                                        <th className="px-4 py-3 text-center">Estado</th>
+                                        <th className="px-4 py-3 text-center">{isAdmin ? 'Hora de Finalizada' : 'Estado'}</th>
                                         <th className="px-4 py-3 text-center">Acción</th>
                                     </tr>
                                 </thead>
                                 <tbody className="divide-y divide-slate-100">
-                                    {workItems.length > 0 ? workItems.map(order => (
+                                    {bandejaTrabajo.length > 0 ? bandejaTrabajo.map(order => (
                                         <tr key={order.id} className="hover:bg-indigo-50/30 transition-colors group">
                                             <td className="px-4 py-3 font-mono font-bold text-slate-500 whitespace-nowrap">
                                                 #{String(order.orderNumber || order.order_number || order.id).padStart(7, '0')}
@@ -1470,9 +1476,17 @@ const NotificationsPanel = ({
                                                 {order.tipoLetrero || order.tipo_trabajo}
                                             </td>
                                             <td className="px-4 py-3 text-center whitespace-nowrap">
-                                                <span className="text-[10px] font-bold px-2 py-1 rounded border bg-slate-100 text-slate-700 border-slate-300">
-                                                    {order.status}
-                                                </span>
+                                                {isAdmin ? (
+                                                    order.finalizada_at ? (
+                                                        <span className="text-xs font-medium text-slate-700">
+                                                            {fechaHoraCorta(order.finalizada_at)} <span className="text-slate-400">({tiempoTranscurrido(order.finalizada_at)})</span>
+                                                        </span>
+                                                    ) : <span className="text-xs text-slate-300" title="Se finalizó antes de que el sistema guardara esta hora">Sin hora registrada</span>
+                                                ) : (
+                                                    <span className="text-[10px] font-bold px-2 py-1 rounded border bg-slate-100 text-slate-700 border-slate-300">
+                                                        {order.status}
+                                                    </span>
+                                                )}
                                             </td>
                                             <td className="px-4 py-3 text-center">
                                                 <Button size="sm" onClick={() => onViewOrder(order)} className="bg-indigo-600 hover:bg-indigo-700 text-white text-xs h-8">

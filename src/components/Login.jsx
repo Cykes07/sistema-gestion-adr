@@ -3,6 +3,7 @@ import { supabase } from '../supabaseClient';
 import { useToast } from '@/components/ui/use-toast';
 import { Loader2, User, Lock, Eye, EyeOff, LogIn, Headphones, ShoppingCart, Settings, Package, BarChart3 } from 'lucide-react';
 import { useEmpresa, moduloActivo } from '@/utils/empresa';
+import LogoSobreOscuro from './LogoSobreOscuro';
 
 // Dominio con el que se crearon las cuentas. El que se ve junto al usuario sale de Configuración de la Empresa y es solo
 // un texto guía: cambiarlo no cambia las cuentas.
@@ -95,7 +96,7 @@ const Login = ({ onLogin }) => {
         <div className="absolute inset-0" style={{ background: 'linear-gradient(100deg, rgb(var(--tema-menu) / 0.97) 0%, rgb(var(--tema-menu) / 0.86) 50%, rgb(var(--tema-menu) / 0.5) 100%)' }} />
 
         <div className="relative">
-          <img src={empresa.logo} alt={empresa.nombre} className="h-16 max-w-[280px] object-contain object-left brightness-0 invert" />
+          <LogoSobreOscuro logo={empresa.logo} logoOscuro={empresa.logoOscuro} alt={empresa.nombre} className="h-16 max-w-[280px] object-contain object-left" />
           <div className="mt-10 h-1 w-14 rounded-full bg-blue-500" />
           <h1 className="mt-8 text-5xl xl:text-6xl font-extrabold leading-[1.1] tracking-tight">
             Gestión inteligente<br />para tu <span className="text-blue-400">negocio</span>
@@ -122,7 +123,7 @@ const Login = ({ onLogin }) => {
         </div>
 
         <div className="relative mt-12 pt-5 border-t border-white/15 text-sm text-white/60">
-          Powered by <span className="font-semibold text-white">ADR Print System</span>
+          Powered by <span className="font-semibold text-white">ADR Company</span>
         </div>
       </aside>
 
@@ -188,7 +189,7 @@ const Login = ({ onLogin }) => {
             ¿Problemas para ingresar? <span className="font-semibold text-blue-700">Contacta a soporte técnico.</span>
           </div>
         </div>
-        <p className="lg:hidden mt-6 text-xs text-slate-400">Powered by <span className="font-semibold">ADR Print System</span></p>
+        <p className="lg:hidden mt-6 text-xs text-slate-400">Powered by <span className="font-semibold">ADR Company</span></p>
       </main>
     </div>
   );

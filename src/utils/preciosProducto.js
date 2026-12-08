@@ -15,6 +15,18 @@ export const precioSegunCatalogo = (qty, item, mayorista = false) => {
 
 export const redondearAMedio = (num) => Math.ceil(num * 2) / 2;
 
+// Precio unitario con hasta 4 decimales (ej. $0.075 la unidad): redondearlo a 2 cambia el total en cantidades grandes.
+export const redondearPrecio = (n) => Number((Number(n) || 0).toFixed(4));
+export const formatoPrecio = (n) => (Number(n) || 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 4, useGrouping: false });
+
+// Cobro mínimo por pieza en productos por m²: se puede apagar en cada línea (cobrarMinimo: false) y se cobra solo por área.
+export const cobraMinimo = (item) => item?.cobrarMinimo !== false;
+export const minimoDeLinea = (item, mayorista = false) => {
+    if (!cobraMinimo(item)) return 0;
+    if (item.precioMinimoManual !== undefined && item.precioMinimoManual !== '') return parseFloat(item.precioMinimoManual);
+    return Number(item.precio_minimo) > 0 ? Number(item.precio_minimo) : precioSegunCatalogo(1, item, mayorista);
+};
+
 const RE_MEDIDA = /\(\s*\d+(?:\.\d+)?\s*x\s*\d+(?:\.\d+)?\s*cm\s*\)/gi;
 export const quitarMedidaDelTexto = (texto) => String(texto || '').replace(RE_MEDIDA, '').replace(/[ \t]{2,}/g, ' ').trim();
 
@@ -42,8 +54,7 @@ export const referenciaCatalogo = (item, mayorista = false) => {
         const medida = medidaDelProducto(item);
         if (!medida) return null;
         const unidad = precioSegunCatalogo(parseFloat((medida.area * cantidad).toFixed(2)), item, mayorista);
-        const minimoCatalogo = Number(item.precio_minimo) > 0 ? Number(item.precio_minimo) : precioSegunCatalogo(1, item, mayorista);
-        const minimo = item.precioMinimoManual !== undefined && item.precioMinimoManual !== '' ? parseFloat(item.precioMinimoManual) : minimoCatalogo;
+        const minimo = minimoDeLinea(item, mayorista);
         const porPieza = Math.max(medida.area * unidad, minimo || 0);
         const total = porPieza * cantidad;
         return { unidad, total: total > 0 ? redondearAMedio(total) : 0 };

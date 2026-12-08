@@ -7,7 +7,8 @@ import { supabase } from '../supabaseClient';
 // Cada instalación (ADR, Carvajal, Demo...) se compila con su propio archivo .env.<instancia> en el VPS.
 // VITE_INSTANCIA: 'adr' (o vacío) = la imprenta ADR con sus datos de siempre; cualquier otra arranca en blanco.
 // VITE_PLAN_MODULOS: módulos contratados ('todos', 'ninguno' o 'inventario,comisiones'). Vacío = todos.
-// Los define ADR Print System en el VPS: el Administrador de cada empresa NO puede encender un módulo fuera de su plan.
+// Los define ADR Company en el VPS: el Administrador de cada empresa NO puede encender un módulo fuera de su plan.
+// Plan base = sin módulos; plan superior = todos (Inventario, Comisiones y Rendimiento, Facturación Electrónica).
 const INSTANCIA = String(import.meta.env.VITE_INSTANCIA || 'adr').trim().toLowerCase();
 export const esInstanciaADR = INSTANCIA === 'adr';
 const PLAN_MODULOS = String(import.meta.env.VITE_PLAN_MODULOS || '').trim().toLowerCase();
@@ -47,7 +48,9 @@ export const EMPRESA_POR_DEFECTO = {
     intervaloEntrega: '30',
     moduloInventario: 'si',
     moduloComisiones: 'si',
+    moduloFacturacion: 'si',
     loginFondo: '',
+    logoOscuro: '',
 };
 
 // Módulos que el Administrador puede apagar (Configuración de la Empresa → Módulos del Sistema). Apagado = sus pantallas
@@ -61,6 +64,11 @@ export const MODULOS = [
     {
         id: 'comisiones', campo: 'moduloComisiones', nombre: 'Comisiones y Rendimiento',
         descripcion: 'Reporte de comisiones, metas de cobro por vendedor ("Ventas Finalizadas" del Inicio) y el desglose de ventas por vendedor en Estadísticas.',
+        vistas: [],
+    },
+    {
+        id: 'facturacion', campo: 'moduloFacturacion', nombre: 'Facturación Electrónica',
+        descripcion: 'Emite la factura electrónica del SRI desde la orden, con la firma de la empresa: el número se anota solo y no hace falta entrar al portal del SRI.',
         vistas: [],
     },
 ];

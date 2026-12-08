@@ -7,6 +7,8 @@ import TarifasVolumen from './TarifasVolumen';
 import StockProducto, { useStockDeProductos } from './StockProducto';
 import { useModulo } from '@/utils/empresa';
 import { componentesDelCatalogo } from '@/utils/inventarioOrden';
+import { minimoDeLinea, cobraMinimo, formatoPrecio } from '@/utils/preciosProducto';
+import { buscarEnCatalogo } from '@/utils/buscarCatalogo';
 import { Switch } from '@/components/ui/switch';
 import { Checkbox } from '@/components/ui/checkbox';
 import { useToast } from '@/components/ui/use-toast';
@@ -293,9 +295,7 @@ const ProformaForm = ({ onSuccess, onCancel, clients = [], staffUsers = [], orde
       return itemsList.map(p => {
           if (!p.descripcion) return p;
           const q = parseFloat(p.cantidad) || 0;
-          const minCatalogo = Number(p.precio_minimo) > 0 ? Number(p.precio_minimo) : getPriceForQty(1, p, isWholesale);
-          const PRECIO_MINIMO_ITEM = p.precioMinimoManual !== undefined && p.precioMinimoManual !== ''
-              ? parseFloat(p.precioMinimoManual) : minCatalogo;
+          const PRECIO_MINIMO_ITEM = minimoDeLinea(p, isWholesale);
           
           if (p.es_por_metro) {
               const b = parseFloat(p.base) || 0;
@@ -419,6 +419,7 @@ const ProformaForm = ({ onSuccess, onCancel, clients = [], staffUsers = [], orde
       updateProduct(index, 'descripcion', value);
       if (value.trim().length < 2) { setProductSuggestions([]); setActiveProductSearchRow(null); return; }
       setActiveProductSearchRow(index);
+      if (catalogItems.length > 0) { setProductSuggestions(buscarEnCatalogo(catalogItems, value)); return; }
       
       const terms = value.trim().split(/\s+/);
       let query = supabase.from('catalogo_productos').select('*');
@@ -458,7 +459,7 @@ const ProformaForm = ({ onSuccess, onCancel, clients = [], staffUsers = [], orde
               precio_minimo: Number(product.precio_minimo) || 0,
               precioMinimoManual: product.es_por_metro ? minCatalogoProduct : '',
               total: product.es_por_metro ? 0 : parseFloat(((minQty > 0 ? minQty : 1) * computedPrice).toFixed(2)),
-              componentes: componentesDelCatalogo(product), catalogo_id: product.id
+              componentes: componentesDelCatalogo(product), catalogo_id: product.id, cobrarMinimo: undefined
           };
           if (index === newProducts.length - 1) newProducts.push({ cantidad: 1, descripcion: '', observaciones: '', precioUnitario: 0, total: 0, base: '', altura: '', venta_minima: 1, es_por_metro: false, precio_minimo: 0, precioMinimoManual: '' });
           return newProducts;
@@ -474,11 +475,7 @@ const ProformaForm = ({ onSuccess, onCancel, clients = [], staffUsers = [], orde
         const q = parseFloat(item.cantidad) || 0; 
         const b = parseFloat(item.base) || 0; 
         const a = parseFloat(item.altura) || 0; 
-        // 🔧 NUEVO: si el usuario editó el precio mínimo manualmente, ese manda;
-        // si no, usamos el mínimo del catálogo (precio_minimo) o el precio base.
-        const minCatalogo = Number(item.precio_minimo) > 0 ? Number(item.precio_minimo) : getPriceForQty(1, item, esMayorista);
-        const PRECIO_MINIMO_ITEM = item.precioMinimoManual !== undefined && item.precioMinimoManual !== '' 
-            ? parseFloat(item.precioMinimoManual) : minCatalogo;
+        const PRECIO_MINIMO_ITEM = minimoDeLinea(item, esMayorista);
 
         if (item.es_por_metro) {
             // 🔧 NUEVO: si el usuario está editando el Total directamente, se
@@ -487,17 +484,20 @@ const ProformaForm = ({ onSuccess, onCancel, clients = [], staffUsers = [], orde
             // manual para productos por m².
             if (field === 'total') {
                 item.total = parseFloat(value) || 0;
+                item.ajusteManual = 'total';
             } else {
                 const areaIndividual = (b / 100) * (a / 100); 
                 const areaTotal = parseFloat((areaIndividual * q).toFixed(2));
                 
-                if (['base', 'altura', 'cantidad', 'precioMinimoManual'].includes(field) && item.precioBaseOriginal !== undefined) {
+                if (['base', 'altura', 'cantidad', 'precioMinimoManual', 'cobrarMinimo', 'ajusteManual'].includes(field) && item.precioBaseOriginal !== undefined) {
                     if (areaTotal > 0) {
                         item.precioUnitario = getPriceForQty(areaTotal, item, esMayorista);
                     } else {
                         item.precioUnitario = '';
                     }
+                    item.ajusteManual = undefined;
                 }
+                if (field === 'precioUnitario') item.ajusteManual = 'unitario';
 
                 const pUnit = parseFloat(item.precioUnitario) || 0;
                 let precioPorPieza = areaIndividual * pUnit;
@@ -695,7 +695,7 @@ const ProformaForm = ({ onSuccess, onCancel, clients = [], staffUsers = [], orde
               <div className="overflow-visible border rounded-lg pb-10 bg-white"> 
                 <table className="w-full text-sm">
                    <thead className="bg-slate-100 text-slate-600 font-semibold">
-                      <tr><th className="px-3 py-2 text-left w-[45%]">Descripción</th>{conInventario && <th className="px-3 py-2 text-center w-44">Stock</th>}<th className="px-3 py-2 text-center w-36">Cant.</th><th className="px-3 py-2 text-right w-32">P. Unit</th><th className="px-3 py-2 text-right w-32">Total</th><th className="px-3 py-2 w-10"></th></tr>
+                      <tr><th className="px-3 py-2 text-left w-[45%]">Descripción</th>{conInventario && <th className="px-3 py-2 text-center w-40">Stock</th>}<th className="px-3 py-2 text-center w-36">Cant.</th><th className="px-3 py-2 text-right w-32">P. Unit</th><th className="px-3 py-2 text-right w-32">Total</th><th className="px-3 py-2 w-10 min-w-[2.5rem]"></th></tr>
                    </thead>
                    <tbody className="divide-y divide-slate-100 bg-white">
                       {products.map((row, idx) => {
@@ -712,9 +712,9 @@ const ProformaForm = ({ onSuccess, onCancel, clients = [], staffUsers = [], orde
                         
                         const areaIndividual = (b / 100) * (a / 100);
                         const areaTotalCalculada = areaIndividual * q;
-                        const minCatalogoRow = Number(row.precio_minimo) > 0 ? Number(row.precio_minimo) : getPriceForQty(1, row, esMayorista);
-                        const precioMinimoCatalogo = row.precioMinimoManual !== undefined && row.precioMinimoManual !== ''
-                            ? parseFloat(row.precioMinimoManual) : minCatalogoRow;
+                        const precioMinimoCatalogo = minimoDeLinea(row, esMayorista);
+                        // Productos por m²: se ajusta el $/m² O el Total, nunca los dos (el otro queda bloqueado hasta volver a la tarifa).
+                        const ajuste = row.es_por_metro && row.precioBaseOriginal !== undefined ? row.ajusteManual : undefined;
                         const precioPorPieza = areaIndividual * pUnitario;
                         
                         const aplicaMinimo = row.es_por_metro && areaIndividual > 0 && precioPorPieza > 0 && precioPorPieza < precioMinimoCatalogo;
@@ -790,12 +790,20 @@ const ProformaForm = ({ onSuccess, onCancel, clients = [], staffUsers = [], orde
 
                                       {/* 🔧 NUEVO: precio mínimo EDITABLE (a diferencia de Orden, aquí sí se puede cambiar) */}
                                       <div className="flex items-center gap-1 ml-2 pl-2 border-l border-purple-300">
-                                          <span className="text-[10px] font-bold text-purple-700">P. Mín: $</span>
+                                          <label className="flex items-center gap-1 cursor-pointer" title="Marcado: cada pieza paga al menos el precio mínimo. Desmarcado: se cobra solo por el área total (m² × tarifa).">
+                                              <input
+                                                  type="checkbox" className="h-3.5 w-3.5 accent-purple-600 cursor-pointer"
+                                                  checked={cobraMinimo(row)}
+                                                  onChange={e => updateProduct(idx, 'cobrarMinimo', e.target.checked)}
+                                              />
+                                              <span className="text-[10px] font-bold text-purple-700">P. Mín: $</span>
+                                          </label>
                                           <Input
-                                              type="number" step="0.01" min="0"
-                                              className="h-6 w-16 text-xs text-center px-1 py-0 border-purple-300 font-bold text-purple-900"
+                                              type="number" step="any" min="0"
+                                              className={`h-6 w-16 text-xs text-center px-1 py-0 font-bold ${cobraMinimo(row) ? 'border-purple-300 text-purple-900' : 'border-slate-200 text-slate-400 line-through'}`}
                                               value={row.precioMinimoManual !== undefined ? row.precioMinimoManual : ''}
                                               onChange={e => updateProduct(idx, 'precioMinimoManual', e.target.value)}
+                                              disabled={!cobraMinimo(row)}
                                           />
                                       </div>
                                       
@@ -812,14 +820,14 @@ const ProformaForm = ({ onSuccess, onCancel, clients = [], staffUsers = [], orde
                                       {productSuggestions.map(prod => (
                                           <div key={prod.id} className="px-3 py-2 hover:bg-purple-50 cursor-pointer text-sm border-b border-slate-100" onMouseDown={(e) => { e.preventDefault(); handleSelectProductSuggestion(idx, prod); }}>
                                               <div className="font-bold text-slate-800">{prod.nombre}</div>
-                                              <div className="flex justify-between items-center mt-1"><span className="text-[10px] text-slate-500 font-mono">{prod.codigo || ''}</span><span className="text-xs text-green-600 font-bold">${Number(prod.precio).toFixed(2)}</span></div>
+                                              <div className="flex justify-between items-center mt-1"><span className="text-[10px] text-slate-500 font-mono">{prod.codigo || ''}</span><span className="text-xs text-green-600 font-bold">${formatoPrecio(prod.precio)}</span></div>
                                           </div>
                                       ))}
                                   </div>
                               )}
                            </td>
                            {conInventario && (
-                           <td className="p-2 align-top pt-3">
+                           <td className="p-2 align-top pt-3 max-w-[10rem]">
                                {cleanDescription && <StockProducto producto={row} stockPorId={stockPorId} reservado={reservado} />}
                            </td>
                            )}
@@ -841,23 +849,42 @@ const ProformaForm = ({ onSuccess, onCancel, clients = [], staffUsers = [], orde
                            </td>
                            <td className="p-2 align-top pt-4">
                                <input 
-                                   type="number" step="0.01" 
-                                   className="w-full text-right border-none bg-transparent focus:ring-0 text-sm p-0 text-green-700 font-bold h-9" 
+                                   type="number" step="any" 
+                                   className={`w-full text-right border-none bg-transparent focus:ring-0 text-sm p-0 text-green-700 font-bold h-9 ${ajuste === 'total' ? 'cursor-default opacity-60' : ''}`} 
                                    value={row.precioUnitario !== undefined ? row.precioUnitario : ''} 
                                    onChange={e => updateProduct(idx, 'precioUnitario', e.target.value)} 
+                                   readOnly={ajuste === 'total'}
+                                   title={ajuste === 'total' ? 'Bloqueado: en esta línea se ajustó el Total. Para cambiar el $/m², vuelve a la tarifa.' : undefined}
                                />
+                               {row.es_por_metro && cleanDescription && (
+                                   <div className={`text-[9px] font-medium text-right italic ${ajuste === 'unitario' ? 'text-amber-600 font-bold' : 'text-slate-400'}`}>
+                                       {ajuste === 'unitario' ? 'Ajustado a mano' : ajuste === 'total' ? 'Bloqueado (se ajustó el Total)' : 'Editable'}
+                                   </div>
+                               )}
                            </td>
                            <td className="p-2 text-right font-bold text-slate-800 align-top pt-4">
                                {row.es_por_metro ? (
+                                   <>
                                    <div className="flex items-center justify-end gap-0.5">
                                        <span className="text-xs">$</span>
                                        <input
-                                           type="number" step="0.01"
-                                           className="w-20 text-right border-none bg-transparent focus:ring-0 text-sm p-0 font-bold h-9"
+                                           type="number" step="any"
+                                           className={`w-20 text-right border-none bg-transparent focus:ring-0 text-sm p-0 font-bold h-9 ${ajuste === 'unitario' ? 'cursor-default opacity-60' : ''}`}
                                            value={row.total !== undefined ? row.total : ''}
                                            onChange={e => updateProduct(idx, 'total', e.target.value)}
+                                           readOnly={ajuste === 'unitario'}
+                                           title={ajuste === 'unitario' ? 'Bloqueado: en esta línea se ajustó el $/m². Para cambiar el Total, vuelve a la tarifa.' : undefined}
                                        />
                                    </div>
+                                   <div className={`text-[9px] font-medium text-right italic ${ajuste === 'total' ? 'text-amber-600 font-bold' : 'text-slate-400'}`}>
+                                       {ajuste === 'total' ? 'Ajustado a mano' : ajuste === 'unitario' ? 'Calculado del $/m²' : 'Editable'}
+                                   </div>
+                                   {ajuste && (
+                                       <button type="button" onClick={() => updateProduct(idx, 'ajusteManual', undefined)} className="block ml-auto mt-1 text-[10px] font-bold text-blue-600 hover:underline whitespace-nowrap">
+                                           ↺ Volver a la tarifa
+                                       </button>
+                                   )}
+                                   </>
                                ) : (
                                    <>$ {Number(row.total || 0).toFixed(2)}</>
                                )}
@@ -1017,9 +1044,9 @@ const ProformaForm = ({ onSuccess, onCancel, clients = [], staffUsers = [], orde
             <div className="bg-slate-800 text-white p-4 flex justify-between items-center shrink-0"><h3 className="font-bold text-lg flex items-center gap-2"><ShoppingCart className="h-5 w-5"/> Catálogo de Precios</h3><Button variant="ghost" size="icon" onClick={() => setIsCatalogOpen(false)} className="hover:bg-slate-700"><X className="h-5 w-5" /></Button></div>
             <div className="p-4 border-b border-slate-200 shrink-0 bg-slate-50"><div className="relative"><Search className="absolute left-3 top-2.5 h-4 w-4 text-slate-400" /><Input autoFocus placeholder="Buscar por código, nombre o categoría..." className="pl-9 bg-white" value={searchCatalog} onChange={e => setSearchCatalog(e.target.value)} /></div></div>
             <div className="flex-1 overflow-y-auto p-4 space-y-3 bg-white">
-                {catalogItems.filter(item => (item.nombre || '').toLowerCase().includes(searchCatalog.toLowerCase()) || (item.codigo || '').toLowerCase().includes(searchCatalog.toLowerCase()) || (item.categoria || '').toLowerCase().includes(searchCatalog.toLowerCase())).map(item => (
+                {(searchCatalog.trim() ? buscarEnCatalogo(catalogItems, searchCatalog, catalogItems.length) : catalogItems).map(item => (
                     <div key={item.id} className="bg-slate-50 border border-slate-200 p-3 rounded-lg shadow-sm hover:border-blue-400 hover:shadow-md cursor-pointer transition-all group" onClick={() => handleCatalogSelect(item)}>
-                        <div className="flex justify-between items-start mb-1"><span className="font-bold text-sm text-slate-800 group-hover:text-blue-700 uppercase">{item.nombre}</span><span className="font-bold text-green-700">${Number(item.precio).toFixed(2)}</span></div>
+                        <div className="flex justify-between items-start mb-1"><span className="font-bold text-sm text-slate-800 group-hover:text-blue-700 uppercase">{item.nombre}</span><span className="font-bold text-green-700">${formatoPrecio(item.precio)}</span></div>
                         <div className="text-[10px] font-bold text-purple-600 mb-1">{item.categoria}</div>
                         <div className="text-xs text-slate-500 line-clamp-2">{item.descripcion || item.observaciones}</div>
                         <div className="mt-2 flex flex-wrap items-center gap-2">

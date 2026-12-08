@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { supabase } from '../supabaseClient';
-import { BookOpen, Search, Plus, Save, Edit2, Trash2, Loader2, RefreshCw, X, Upload, Download, FileText, DollarSign, ShieldAlert, Filter, ArrowUpDown, Info } from 'lucide-react';
+import { BookOpen, Search, Plus, Save, Edit2, Trash2, Loader2, RefreshCw, X, Upload, Download, FileText, DollarSign, ShieldAlert, Filter, ArrowUpDown, Info, Package } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/Text';
 import { Switch } from '@/components/ui/switch';
@@ -8,6 +8,8 @@ import { useToast } from '@/components/ui/use-toast';
 import { Card, CardContent } from '@/components/ui/card';
 import ProductoCatalogoModal, { puedeEditarCatalogo } from './ProductoCatalogoModal';
 import { useModulo } from '@/utils/empresa';
+import { formatoPrecio } from '@/utils/preciosProducto';
+import { buscarEnCatalogo } from '@/utils/buscarCatalogo';
 
 const CatalogPanel = ({ user }) => {
   const { toast } = useToast();
@@ -30,13 +32,12 @@ const CatalogPanel = ({ user }) => {
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [editingItem, setEditingItem] = useState(null);
   
-  useEffect(() => { fetchCatalog(activeSearchTerm); }, [activeSearchTerm]);
+  useEffect(() => { fetchCatalog(); }, []);
 
-  const fetchCatalog = async (searchTerm = '') => {
+  const fetchCatalog = async () => {
     setLoading(true);
     try {
       let query = supabase.from('catalogo_productos').select('*');
-      if (searchTerm) query = query.or(`nombre.ilike.%${searchTerm}%,codigo.ilike.%${searchTerm}%`);
       query = query.limit(1000); 
 
       const { data, error } = await query;
@@ -69,7 +70,9 @@ const CatalogPanel = ({ user }) => {
   };
 
   const processedItems = React.useMemo(() => {
+      const encontrados = activeSearchTerm.trim() ? new Set(buscarEnCatalogo(items, activeSearchTerm, items.length).map(i => i.id)) : null;
       let filtered = items.filter(item => {
+          if (encontrados && !encontrados.has(item.id)) return false;
           if (selectedCategories.length === 0) return true;
           return selectedCategories.includes(item.categoria);
       });
@@ -96,7 +99,7 @@ const CatalogPanel = ({ user }) => {
       });
 
       return filtered;
-  }, [items, selectedCategories, sortConfig]);
+  }, [items, selectedCategories, sortConfig, activeSearchTerm]);
 
   const SortableHeader = ({ label, sortKey, align = 'left', width }) => (
       <th 
@@ -423,7 +426,17 @@ const CatalogPanel = ({ user }) => {
                                         <td className="px-4 py-3 align-top">
                                             <div className="text-[10px] font-bold text-purple-600 mb-0.5 uppercase tracking-wider">{item.categoria}</div>
                                             <div className="font-bold text-slate-800 uppercase">{item.nombre}</div>
-                                            {item.es_por_metro && <span className="text-[9px] font-bold text-purple-700 bg-purple-100 border border-purple-200 px-1.5 py-0.5 rounded mt-1 inline-block uppercase">SE COBRA POR METRO</span>}
+                                            {item.es_por_metro && <span className="text-[9px] font-bold text-purple-700 bg-purple-100 border border-purple-200 px-1.5 py-0.5 rounded mt-1 mr-1 inline-block uppercase">SE COBRA POR METRO</span>}
+                                            {conInventario && (() => {
+                                                const componentes = (item.componentes_inventario || []).filter(c => c && c.id);
+                                                return componentes.length > 0 ? (
+                                                    <span className="text-[9px] font-bold text-emerald-700 bg-emerald-50 border border-emerald-200 px-1.5 py-0.5 rounded mt-1 inline-flex items-center gap-1 uppercase" title={componentes.map(c => `${c.cantidad} × ${c.nombre}${c.activo ? ' (activo)' : ''}`).join(' · ')}>
+                                                        <Package className="h-3 w-3" /> {componentes.length} componente{componentes.length > 1 ? 's' : ''}
+                                                    </span>
+                                                ) : (
+                                                    <span className="text-[9px] font-bold text-slate-500 bg-slate-100 border border-slate-200 px-1.5 py-0.5 rounded mt-1 inline-block uppercase">Sin inventario</span>
+                                                );
+                                            })()}
                                             <div className="mt-1 space-y-1">
                                                {item.descripcion && <div className="text-xs text-slate-700 line-clamp-2" title={item.descripcion}><span className="font-semibold text-slate-500">Desc:</span> {item.descripcion}</div>}
                                                {item.observaciones && <div className="text-[10px] text-slate-500 line-clamp-2" title={item.observaciones}><span className="font-semibold text-slate-400">Obs:</span> {item.observaciones}</div>}
@@ -432,18 +445,18 @@ const CatalogPanel = ({ user }) => {
                                         <td className="px-4 py-3 align-top text-center">
                                             <span className="font-bold text-red-600 bg-red-50 px-2 py-1 rounded border border-red-100 block">{item.venta_minima !== null && item.venta_minima !== undefined ? Math.floor(item.venta_minima) : 0} unds</span>
                                             {Number(item.precio_minimo) > 0 && (
-                                                <span className="font-bold text-orange-600 bg-orange-50 px-2 py-1 rounded border border-orange-100 block mt-1">Mín: ${Number(item.precio_minimo).toFixed(2)}</span>
+                                                <span className="font-bold text-orange-600 bg-orange-50 px-2 py-1 rounded border border-orange-100 block mt-1">Mín: ${formatoPrecio(item.precio_minimo)}</span>
                                             )}
                                         </td>
                                         
                                         <td className="px-4 py-3 text-right align-top bg-slate-50/50">
-                                            <div className="font-bold text-green-700 mb-1 border-b border-slate-200 pb-1">Base: ${Number(item.precio).toFixed(2)}</div>
+                                            <div className="font-bold text-green-700 mb-1 border-b border-slate-200 pb-1">Base: ${formatoPrecio(item.precio)}</div>
                                             {item.precios_escalonados && item.precios_escalonados.length > 0 && (
                                                 <div className="space-y-1 text-[10px] rounded mt-1">
                                                     {item.precios_escalonados.sort((a,b) => a.cantidad - b.cantidad).map((tier, idx) => (
                                                         <div key={idx} className="flex justify-between items-center text-slate-600 border-b border-slate-100 pb-1 last:border-0 last:pb-0">
                                                             <span className="font-medium">≥ {tier.cantidad}</span>
-                                                            <span className="font-bold text-slate-800">${Number(tier.precio).toFixed(2)}</span>
+                                                            <span className="font-bold text-slate-800">${formatoPrecio(tier.precio)}</span>
                                                         </div>
                                                     ))}
                                                 </div>
@@ -453,13 +466,13 @@ const CatalogPanel = ({ user }) => {
                                         <td className="px-4 py-3 text-right align-top bg-blue-50/30 border-l border-slate-100">
                                             {Number(item.precio_distribuidor) > 0 || (item.precios_distribuidor && item.precios_distribuidor.length > 0) ? (
                                                 <>
-                                                    <div className="font-bold text-blue-700 mb-1 border-b border-blue-100 pb-1">Base: ${Number(item.precio_distribuidor).toFixed(2)}</div>
+                                                    <div className="font-bold text-blue-700 mb-1 border-b border-blue-100 pb-1">Base: ${formatoPrecio(item.precio_distribuidor)}</div>
                                                     {item.precios_distribuidor && item.precios_distribuidor.length > 0 && (
                                                         <div className="space-y-1 text-[10px] rounded mt-1">
                                                             {item.precios_distribuidor.sort((a,b) => a.cantidad - b.cantidad).map((tier, idx) => (
                                                                 <div key={idx} className="flex justify-between items-center text-blue-800 border-b border-blue-100 pb-1 last:border-0 last:pb-0">
                                                                     <span className="font-medium">≥ {tier.cantidad}</span>
-                                                                    <span className="font-bold">${Number(tier.precio).toFixed(2)}</span>
+                                                                    <span className="font-bold">${formatoPrecio(tier.precio)}</span>
                                                                 </div>
                                                             ))}
                                                         </div>

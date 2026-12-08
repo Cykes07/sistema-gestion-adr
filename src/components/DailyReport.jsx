@@ -1,5 +1,6 @@
 import React, { useState, useMemo, useEffect, useRef } from 'react';
 import { supabase } from '../supabaseClient';
+import { ROLES_DE_VENTA } from '@/lib/utils';
 import { Calendar as CalendarIcon, Printer, Loader2, Save, FileSpreadsheet, ChevronLeft, ChevronRight, History, AlertCircle, CheckCircle2, Undo2, Edit2, Bug, Trash2, ExternalLink, Receipt, Users, Search } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { useToast } from '@/components/ui/use-toast';
@@ -86,9 +87,8 @@ const DailyReport = ({ orders = [], user, onViewOrder, onDataChanged }) => {
   useEffect(() => {
     if (isAdmin) {
         const fetchStaff = async () => {
-            // 🔧 Solo Vendedores: así el reporte diario y el botón de "Reasignar"
-            // nunca permiten dejar un cobro a nombre de Admin/Contabilidad/Producción.
-            const { data } = await supabase.from('profiles').select('id, full_name, role').eq('role', 'Vendedor').order('full_name');
+            // Vendedores y Administradores (el Admin que vende tiene su propia caja); nunca Producción.
+            const { data } = await supabase.from('profiles').select('id, full_name, role').in('role', ROLES_DE_VENTA).order('full_name');
             if (data) setStaffList(data);
         };
         fetchStaff();

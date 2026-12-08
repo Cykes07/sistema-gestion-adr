@@ -12,6 +12,7 @@ import StatusBadge from '@/components/StatusBadge';
 import { useToast } from '@/components/ui/use-toast';
 import { supabase } from '../supabaseClient';
 import { isUserInList } from '@/utils/userMatch';
+import { cambioDeEstado } from '@/utils/historialEstados';
 import {
   AlertDialog,
   AlertDialogAction,
@@ -400,7 +401,7 @@ const OrdersPanel = ({
     setIsCancelling(true);
     try {
         const { error } = await supabase.from('ordenes').update({
-            status: 'ANULADA',
+            ...cambioDeEstado(orders.find(o => o.id === deleteConfirm), 'ANULADA', user),
             motivoAnulacion: cancelReason,
             updated_at: new Date().toISOString()
         }).eq('id', deleteConfirm);

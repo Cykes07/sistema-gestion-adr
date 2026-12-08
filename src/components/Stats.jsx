@@ -2,6 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { motion } from 'framer-motion';
 import { isUserInList } from '@/utils/userMatch';
 import { supabase } from '../supabaseClient';
+import { ROLES_DE_VENTA } from '@/lib/utils';
 import {
   ShoppingCart,
   Settings,
@@ -163,7 +164,7 @@ const Stats = ({ orders, user, vendedorSeleccionado, onCambiarVendedor, onIrA })
   useEffect(() => {
       if (!isAdmin) return;
       const fetchStaff = async () => {
-          const { data } = await supabase.from('profiles').select('id, full_name').eq('role', 'Vendedor').order('full_name');
+          const { data } = await supabase.from('profiles').select('id, full_name').in('role', ROLES_DE_VENTA).order('full_name');
           if (data) setStaffList(data);
       };
       fetchStaff();

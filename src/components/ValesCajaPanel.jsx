@@ -1,5 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { supabase } from '../supabaseClient';
+import { ROLES_DE_VENTA } from '@/lib/utils';
 import { Receipt, Plus, Trash2, Loader2, Save, X, Search, Calendar, Edit2, CheckCircle, XCircle, Info } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/Text';
@@ -47,8 +48,7 @@ const ValesCajaPanel = ({ user, orders = [] }) => {
   }, [isAdmin]);
 
   const fetchStaff = async () => {
-      // 🔧 Solo Vendedores, y con id (antes solo traía el nombre)
-      const { data } = await supabase.from('profiles').select('id, full_name').eq('role', 'Vendedor').order('full_name');
+      const { data } = await supabase.from('profiles').select('id, full_name').in('role', ROLES_DE_VENTA).order('full_name');
       if (data) setStaffList(data);
   };
 

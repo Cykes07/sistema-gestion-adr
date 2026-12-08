@@ -1,6 +1,8 @@
 import React, { useState, useEffect, useRef, useCallback, memo, useMemo } from 'react';
 import { monedaActual, useModulo } from '@/utils/empresa'; // 🔧 moneda de Configuración de la Empresa
-import { precioSegunCatalogo, referenciaCatalogo, redondearAMedio } from '@/utils/preciosProducto';
+import { precioSegunCatalogo, referenciaCatalogo, redondearAMedio, minimoDeLinea, cobraMinimo, redondearPrecio, formatoPrecio } from '@/utils/preciosProducto';
+import { buscarEnCatalogo } from '@/utils/buscarCatalogo';
+import { cambioDeEstado } from '@/utils/historialEstados';
 import DiferenciaPrecio from './DiferenciaPrecio';
 import TarifasVolumen from './TarifasVolumen';
 import { SelectorHoraEntrega, PanelDisponibilidad } from './DisponibilidadEntrega';
@@ -613,9 +615,7 @@ const OrderForm = ({ currentUser, clients = [], staffUsers = [], orders = [], on
       return itemsList.map(p => {
           if (!p.descripcion) return p;
           const q = parseFloat(p.cantidad) || 0;
-          const minCatalogo = Number(p.precio_minimo) > 0 ? Number(p.precio_minimo) : getPriceForQty(1, p, isWholesale);
-          const PRECIO_MINIMO_ITEM = p.precioMinimoManual !== undefined && p.precioMinimoManual !== '' 
-              ? parseFloat(p.precioMinimoManual) : minCatalogo;
+          const PRECIO_MINIMO_ITEM = minimoDeLinea(p, isWholesale);
           
           if (p.es_por_metro) {
               const b = parseFloat(p.base) || 0; const a = parseFloat(p.altura) || 0;
@@ -630,7 +630,7 @@ const OrderForm = ({ currentUser, clients = [], staffUsers = [], orders = [], on
           } else {
               const newPrice = getPriceForQty(q, p, isWholesale);
               let calcTotal = q * newPrice;
-              return { ...p, precioUnitario: Number(newPrice.toFixed(2)), total: Number(calcTotal.toFixed(2)) };
+              return { ...p, precioUnitario: redondearPrecio(newPrice), total: Number(calcTotal.toFixed(2)) };
           }
       });
   };
@@ -646,7 +646,7 @@ const OrderForm = ({ currentUser, clients = [], staffUsers = [], orders = [], on
     setFormData(prev => {
         const newProducts = [...prev.productos];
         const emptyIndex = newProducts.findIndex(p => !p.descripcion || p.descripcion.trim() === '');
-        let initialTotal = item.es_por_metro ? 0 : computedPrice * (minQty > 0 ? minQty : 1);
+        let initialTotal = item.es_por_metro ? 0 : Number((computedPrice * (minQty > 0 ? minQty : 1)).toFixed(2));
         if (item.es_por_metro && initialTotal > 0) initialTotal = roundUpToHalf(initialTotal);
 
         const newProduct = {
@@ -674,6 +674,7 @@ const OrderForm = ({ currentUser, clients = [], staffUsers = [], orders = [], on
       updateProduct(index, 'descripcion', value);
       if (value.trim().length < 2) { setProductSuggestions([]); setActiveProductSearchRow(null); return; }
       setActiveProductSearchRow(index);
+      if (catalogItems.length > 0) { setProductSuggestions(buscarEnCatalogo(catalogItems, value)); return; }
       const terms = value.trim().split(/\s+/);
       let query = supabase.from('catalogo_productos').select('*');
       terms.forEach(term => { query = query.or(`nombre.ilike.%${term}%,categoria.ilike.%${term}%,codigo.ilike.%${term}%`); });
@@ -691,7 +692,7 @@ const OrderForm = ({ currentUser, clients = [], staffUsers = [], orders = [], on
 
       setFormData(prev => {
           const newProducts = [...prev.productos];
-          let initialTotal = product.es_por_metro ? 0 : computedPrice * (minQty > 0 ? minQty : 1);
+          let initialTotal = product.es_por_metro ? 0 : Number((computedPrice * (minQty > 0 ? minQty : 1)).toFixed(2));
           if (product.es_por_metro && initialTotal > 0) initialTotal = roundUpToHalf(initialTotal);
 
           newProducts[index] = { 
@@ -701,7 +702,7 @@ const OrderForm = ({ currentUser, clients = [], staffUsers = [], orders = [], on
               venta_minima: minQty > 0 ? minQty : 1, cantidad: minQty > 0 ? minQty : 1, base: '', altura: '',
               es_por_metro: product.es_por_metro || false, precio_minimo: Number(product.precio_minimo) || 0,
               precioMinimoManual: product.es_por_metro ? minP : '', observaciones: product.observaciones || '', total: initialTotal,
-              componentes: componentesDelCatalogo(product), catalogo_id: product.id
+              componentes: componentesDelCatalogo(product), catalogo_id: product.id, cobrarMinimo: undefined
           };
           if (index === newProducts.length - 1) newProducts.push({ descripcion: '', precioUnitario: '', cantidad: 1, base: '', altura: '', total: 0, venta_minima: 1, es_por_metro: false, precio_minimo: 0, precioMinimoManual: '', observaciones: '' });
           return { ...prev, productos: newProducts };
@@ -713,19 +714,24 @@ const OrderForm = ({ currentUser, clients = [], staffUsers = [], orders = [], on
     setFormData(prev => {
         const newProducts = [...prev.productos];
         let item = { ...newProducts[index], [field]: value };
-        if (field === 'total') { item.total = value; newProducts[index] = item; return { ...prev, productos: newProducts }; }
+        if (field === 'total') {
+            item.total = value;
+            if (item.es_por_metro) item.ajusteManual = 'total';
+            newProducts[index] = item; return { ...prev, productos: newProducts };
+        }
 
         const q = parseFloat(item.cantidad) || 0; const b = parseFloat(item.base) || 0; const a = parseFloat(item.altura) || 0; 
-        const minCatalogo = Number(item.precio_minimo) > 0 ? Number(item.precio_minimo) : getPriceForQty(1, item, prev.esMayorista);
-        const PRECIO_MINIMO_ITEM = item.precioMinimoManual !== undefined && item.precioMinimoManual !== '' ? parseFloat(item.precioMinimoManual) : minCatalogo;
+        const PRECIO_MINIMO_ITEM = minimoDeLinea(item, prev.esMayorista);
 
         if (item.es_por_metro) {
             const areaIndividual = (b / 100) * (a / 100); 
             const areaTotalCalculada = parseFloat((areaIndividual * q).toFixed(2));
-            if (['base', 'altura', 'cantidad', 'precioMinimoManual'].includes(field) && item.precioBaseOriginal !== undefined) {
+            if (['base', 'altura', 'cantidad', 'precioMinimoManual', 'cobrarMinimo', 'ajusteManual'].includes(field) && item.precioBaseOriginal !== undefined) {
                 if (areaTotalCalculada > 0) item.precioUnitario = getPriceForQty(areaTotalCalculada, item, prev.esMayorista);
                 else item.precioUnitario = '';
+                item.ajusteManual = undefined;
             }
+            if (field === 'precioUnitario') item.ajusteManual = 'unitario';
             const pUnit = parseFloat(item.precioUnitario) || 0;
             let precioPorPieza = areaIndividual * pUnit;
             if (areaIndividual > 0 && precioPorPieza < PRECIO_MINIMO_ITEM) precioPorPieza = PRECIO_MINIMO_ITEM;
@@ -733,7 +739,7 @@ const OrderForm = ({ currentUser, clients = [], staffUsers = [], orders = [], on
             if (calcTotal > 0) calcTotal = roundUpToHalf(calcTotal);
             item.total = calcTotal;
         } else {
-            if (field === 'cantidad' && item.precioBaseOriginal !== undefined) item.precioUnitario = Number(getPriceForQty(q, item, prev.esMayorista).toFixed(2));
+            if (field === 'cantidad' && item.precioBaseOriginal !== undefined) item.precioUnitario = redondearPrecio(getPriceForQty(q, item, prev.esMayorista));
             const price = parseFloat(item.precioUnitario) || 0;
             let calcTotal = q * price;
             item.total = Number(calcTotal.toFixed(2));
@@ -947,7 +953,7 @@ const OrderForm = ({ currentUser, clients = [], staffUsers = [], orders = [], on
     if (!cancelReason.trim()) { toast({ title: "Atención", description: "Debe ingresar el motivo de la anulación.", variant: "destructive" }); return; }
     setLoading(true);
     try {
-        const { error } = await supabase.from('ordenes').update({ status: 'ANULADA', motivoAnulacion: cancelReason, updated_at: new Date().toISOString() }).eq('id', initialData.id);
+        const { error } = await supabase.from('ordenes').update({ ...cambioDeEstado(initialData, 'ANULADA', currentUser), motivoAnulacion: cancelReason, updated_at: new Date().toISOString() }).eq('id', initialData.id);
         if (error) throw error;
         toast({ title: "Orden Anulada", description: "La orden ha sido cancelada correctamente." });
         setIsCancelModalOpen(false); if(onSuccess) onSuccess();
@@ -1339,11 +1345,11 @@ const OrderForm = ({ currentUser, clients = [], staffUsers = [], orders = [], on
                       <tr>
                          <th className="py-2 px-1 text-center w-8">#</th>
                          <th className="py-2 px-2 text-left">Producto y Detalles</th>
-                         {conInventario && <th className="py-2 px-2 text-center w-44">Stock</th>}
+                         {conInventario && <th className="py-2 px-2 text-center w-40">Stock</th>}
                          <th className="py-2 px-2 text-center w-36">Cant.</th>
                          <th className="py-2 px-2 text-right w-32">{formData.productos.some(p => p.es_por_metro && p.descripcion) ? 'Unitario ($ / m²)' : 'Unitario'}</th>
                          <th className="py-2 px-2 text-right w-28">Total</th>
-                         <th className="w-8"></th>
+                         <th className="w-8 min-w-[2rem]"></th>
                       </tr>
                    </thead>
                    <tbody className="divide-y divide-slate-200">
@@ -1358,10 +1364,12 @@ const OrderForm = ({ currentUser, clients = [], staffUsers = [], orders = [], on
                         const areaIndividual = (b / 100) * (a / 100);
                         const areaTotalCalculada = areaIndividual * q;
                         
-                        const minCatalogo = Number(row.precio_minimo) > 0 ? Number(row.precio_minimo) : getPriceForQty(1, row, formData.esMayorista);
-                        const PRECIO_MINIMO_ITEM = row.precioMinimoManual !== undefined && row.precioMinimoManual !== '' 
-                            ? parseFloat(row.precioMinimoManual) 
-                            : minCatalogo;
+                        const PRECIO_MINIMO_ITEM = minimoDeLinea(row, formData.esMayorista);
+                        // Productos por m²: se ajusta el $/m² O el Total, nunca los dos (el otro queda bloqueado hasta volver a la tarifa).
+                        const ajuste = row.es_por_metro && row.precioBaseOriginal !== undefined ? row.ajusteManual : undefined;
+                        const unitarioBloqueado = isEffectivelyReadOnly || ajuste === 'total';
+                        const totalBloqueado = isEffectivelyReadOnly || !row.es_por_metro || ajuste === 'unitario';
+                        const puedeVolverATarifa = !isEffectivelyReadOnly && !!ajuste && row.precioBaseOriginal !== undefined;
 
                         const precioPorPieza = areaIndividual * pUnitario;
                         const aplicaMinimo = row.es_por_metro && areaIndividual > 0 && precioPorPieza > 0 && precioPorPieza < PRECIO_MINIMO_ITEM;
@@ -1449,9 +1457,17 @@ const OrderForm = ({ currentUser, clients = [], staffUsers = [], orders = [], on
                                         </span>
 
                                         <div className="flex items-center gap-1 ml-4 pl-4 border-l border-purple-300">
-                                            <span className="text-[10px] font-bold text-purple-700">P. Mín: $</span>
+                                            <label className="flex items-center gap-1 cursor-pointer" title="Marcado: cada pieza paga al menos el precio mínimo. Desmarcado: se cobra solo por el área total (m² × tarifa).">
+                                                <input
+                                                    type="checkbox" className="h-3.5 w-3.5 accent-purple-600 cursor-pointer"
+                                                    checked={cobraMinimo(row)}
+                                                    onChange={e => updateProduct(idx, 'cobrarMinimo', e.target.checked)}
+                                                    disabled={isEffectivelyReadOnly}
+                                                />
+                                                <span className="text-[10px] font-bold text-purple-700">P. Mín: $</span>
+                                            </label>
                                             <div 
-                                                className="h-6 px-2 flex items-center justify-center text-xs border border-purple-200 bg-purple-100/50 rounded font-bold text-purple-900 select-none cursor-default" 
+                                                className={`h-6 px-2 flex items-center justify-center text-xs border rounded font-bold select-none cursor-default ${cobraMinimo(row) ? 'border-purple-200 bg-purple-100/50 text-purple-900' : 'border-slate-200 bg-slate-50 text-slate-400 line-through'}`} 
                                             >
                                                 {row.precioMinimoManual !== undefined && row.precioMinimoManual !== '' ? Number(row.precioMinimoManual).toFixed(2) : '0.00'}
                                             </div>
@@ -1476,7 +1492,7 @@ const OrderForm = ({ currentUser, clients = [], staffUsers = [], orders = [], on
                                                 <div className="font-bold text-slate-800">{prod.nombre}</div>
                                                 <div className="flex justify-between items-center mt-1">
                                                     <span className="text-[10px] text-slate-500 font-mono">{prod.codigo || ''}</span>
-                                                    <span className="text-xs text-green-600 font-bold">${Number(prod.precio).toFixed(2)}</span>
+                                                    <span className="text-xs text-green-600 font-bold">${formatoPrecio(prod.precio)}</span>
                                                 </div>
                                             </div>
                                         ))}
@@ -1485,7 +1501,7 @@ const OrderForm = ({ currentUser, clients = [], staffUsers = [], orders = [], on
                              </td>
 
                              {conInventario && (
-                             <td className="py-2 px-2 align-top pt-3">
+                             <td className="py-2 px-2 align-top pt-3 max-w-[10rem]">
                                  {cleanDescription && <StockProducto producto={row} stockPorId={stockPorId} reservado={reservado} />}
                              </td>
                              )}
@@ -1508,13 +1524,19 @@ const OrderForm = ({ currentUser, clients = [], staffUsers = [], orders = [], on
                                  <div className="flex items-center justify-end font-bold text-slate-800">
                                      {cleanDescription && !isEffectivelyReadOnly && <span className="mr-1">$</span>}
                                      <input
-                                         type="number" step="0.01"
-                                         className={`w-20 text-right focus:ring-0 text-sm p-1 text-green-700 font-bold h-8 ${cleanDescription && !isEffectivelyReadOnly ? 'border border-slate-300 rounded bg-white' : 'border-none bg-transparent'}`}
+                                         type="number" step="any"
+                                         className={`w-20 text-right focus:ring-0 text-sm p-1 text-green-700 font-bold h-8 ${cleanDescription && !unitarioBloqueado ? 'border border-slate-300 rounded bg-white' : 'border-none bg-transparent cursor-default'}`}
                                          value={row.precioUnitario !== undefined ? row.precioUnitario : ''}
                                          onChange={e => updateProduct(idx, 'precioUnitario', e.target.value)}
-                                         readOnly={isEffectivelyReadOnly}
+                                         readOnly={unitarioBloqueado}
+                                         title={ajuste === 'total' ? 'Bloqueado: en esta línea se ajustó el Total. Para cambiar el $/m², vuelve a la tarifa.' : undefined}
                                      />
                                  </div>
+                                 {row.es_por_metro && cleanDescription && !isEffectivelyReadOnly && (
+                                     <div className={`text-[9px] font-medium mt-1 text-right italic ${ajuste === 'unitario' ? 'text-amber-600 font-bold' : 'text-slate-400'}`}>
+                                         {ajuste === 'unitario' ? 'Ajustado a mano' : ajuste === 'total' ? 'Bloqueado (se ajustó el Total)' : 'Editable'}
+                                     </div>
+                                 )}
                                  {referencia && <div className="flex justify-end mt-1"><DiferenciaPrecio diferencia={pUnitario - referencia.unidad} /></div>}
                                  {cleanDescription && !row.es_por_metro && formData.productos.some(p => p.es_por_metro && p.descripcion) && (
                                      <div className="text-[9px] text-slate-400 font-medium mt-1 text-right">por unidad</div>
@@ -1525,16 +1547,24 @@ const OrderForm = ({ currentUser, clients = [], staffUsers = [], orders = [], on
                                  <div className="flex items-center justify-end font-bold text-slate-800">
                                      <span className="mr-1">$</span>
                                      <Input 
-                                         type="number" step="0.01" 
+                                         type="number" step="any" 
                                          className={`w-20 text-right focus:ring-0 text-sm p-1 font-bold h-8 text-slate-800 ${row.es_por_metro && !isEffectivelyReadOnly ? 'border border-slate-300 rounded bg-white' : 'border-none bg-transparent cursor-not-allowed'}`} 
                                          value={row.total !== undefined ? row.total : ''} 
                                          onChange={e => updateProduct(idx, 'total', e.target.value)} 
-                                         readOnly={isEffectivelyReadOnly || !row.es_por_metro}
+                                         readOnly={totalBloqueado}
+                                         title={ajuste === 'unitario' ? 'Bloqueado: en esta línea se ajustó el $/m². Para cambiar el Total, vuelve a la tarifa.' : undefined}
                                      />
                                  </div>
                                  {referencia && totalEditadoAMano && <div className="flex justify-end mt-1"><DiferenciaPrecio diferencia={(parseFloat(row.total) || 0) - referencia.total} /></div>}
                                  {row.es_por_metro && !isEffectivelyReadOnly && (
-                                     <div className="text-[9px] text-slate-400 font-medium mt-1 text-right italic" title="Puedes modificar este valor a mano">Editable</div>
+                                     <div className={`text-[9px] font-medium mt-1 text-right italic ${ajuste === 'total' ? 'text-amber-600 font-bold' : 'text-slate-400'}`}>
+                                         {ajuste === 'total' ? 'Ajustado a mano' : ajuste === 'unitario' ? 'Calculado del $/m²' : 'Editable'}
+                                     </div>
+                                 )}
+                                 {puedeVolverATarifa && (
+                                     <button type="button" onClick={() => updateProduct(idx, 'ajusteManual', undefined)} className="block ml-auto mt-1 text-[10px] font-bold text-blue-600 hover:underline whitespace-nowrap">
+                                         ↺ Volver a la tarifa
+                                     </button>
                                  )}
                              </td>
                              <td className="py-2 px-1 text-center align-top pt-4">

@@ -70,6 +70,12 @@ const formularioDesde = (item) => {
     };
 };
 
+// Cantidades largas (hasta 10 dígitos) con letra más chica para que se lean completas.
+const letraCantidad = (valor) => {
+    const digitos = String(valor ?? '').length;
+    return digitos > 9 ? 'text-[10px]' : digitos > 7 ? 'text-xs' : 'text-sm';
+};
+
 // Modal "Crear / Editar Producto" del catálogo. item = fila de catalogo_productos (o null para crear uno nuevo).
 const ProductoCatalogoModal = ({ item = null, onClose, onSaved, capa = 'z-50' }) => {
   const { toast } = useToast();
@@ -210,7 +216,7 @@ const ProductoCatalogoModal = ({ item = null, onClose, onSaved, capa = 'z-50' })
                             <div className="flex items-center gap-2 bg-orange-50 px-3 py-1.5 rounded-md border border-orange-200">
                                 <label className="text-xs font-bold text-orange-800 flex items-center gap-1"><DollarSign className="h-3 w-3"/> Precio Mín. ($):</label>
                                 <Input 
-                                   type="number" step="0.01" min="0" value={formData.precio_minimo} onChange={e => setFormData({...formData, precio_minimo: e.target.value})} 
+                                   type="number" step="any" min="0" value={formData.precio_minimo} onChange={e => setFormData({...formData, precio_minimo: e.target.value})} 
                                    className="border-orange-300 font-bold text-center w-16 h-7 text-xs bg-white" placeholder="0.00"
                                 />
                             </div>
@@ -237,24 +243,24 @@ const ProductoCatalogoModal = ({ item = null, onClose, onSaved, capa = 'z-50' })
                             
                             <div className="space-y-2 mb-3">
                                 {formData.precios_escalonados.map((tier, index) => (
-                                    <div key={index} className={`flex items-center gap-2 p-2 rounded shadow-sm border ${tier.es_base ? 'bg-green-50 border-green-400' : 'bg-white border-slate-200'}`}>
-                                        <label className="flex flex-col items-center justify-center cursor-pointer mr-1 px-1" title="Marcar como Precio Base">
+                                    <div key={index} className={`flex items-center gap-1.5 p-2 rounded shadow-sm border ${tier.es_base ? 'bg-green-50 border-green-400' : 'bg-white border-slate-200'}`}>
+                                        <label className="flex flex-col items-center justify-center cursor-pointer shrink-0" title="Marcar como Precio Base">
                                             <input type="radio" name="base_publico" checked={tier.es_base || false} onChange={() => setBasePublico(index)} className="w-4 h-4 text-green-600 focus:ring-green-500 cursor-pointer" />
                                             <span className={`text-[8px] font-bold mt-1 ${tier.es_base ? 'text-green-700' : 'text-slate-400'}`}>BASE</span>
                                         </label>
 
-                                        <span className="text-[10px] text-slate-500 font-bold w-9">Cant:</span>
+                                        <span className="text-[10px] text-slate-500 font-bold w-8">Cant:</span>
                                         <Input 
                                            type="number" step="1" min="0" value={tier.cantidad} 
                                            onChange={e => updateTier(index, 'cantidad', e.target.value)} 
                                            onKeyDown={e => { if (e.key === '.' || e.key === ',') e.preventDefault(); }}
-                                           className="h-9 text-sm font-bold w-16 text-center bg-white border-slate-300"
+                                           className={`h-9 font-bold w-[5.5rem] px-1 text-center bg-white border-slate-300 ${letraCantidad(tier.cantidad)}`}
                                         />
                                         <span className="text-[10px] text-slate-500 font-bold">unds</span>
                                         
                                         <span className="text-[10px] text-green-700 font-bold ml-auto mr-1">Precio: $</span>
-                                        <Input type="number" step="0.01" min="0" value={tier.precio} onChange={e => updateTier(index, 'precio', e.target.value)} className="h-9 text-sm border-green-300 bg-white font-bold text-green-700 w-20 text-right"/>
-                                        <Button variant="ghost" size="icon" onClick={() => removeTier(index)} className="h-8 w-8 text-red-400 hover:text-red-600 hover:bg-red-50 ml-1"><Trash2 className="h-4 w-4"/></Button>
+                                        <Input type="number" step="any" min="0" value={tier.precio} onChange={e => updateTier(index, 'precio', e.target.value)} className="h-9 text-sm border-green-300 bg-white font-bold text-green-700 w-20 text-right"/>
+                                        <Button variant="ghost" size="icon" onClick={() => removeTier(index)} className="h-8 w-8 shrink-0 text-red-400 hover:text-red-600 hover:bg-red-50"><Trash2 className="h-4 w-4"/></Button>
                                     </div>
                                 ))}
                             </div>
@@ -270,24 +276,24 @@ const ProductoCatalogoModal = ({ item = null, onClose, onSaved, capa = 'z-50' })
                                 
                                 <div className="space-y-2 mb-3">
                                     {formData.precios_distribuidor.map((tier, index) => (
-                                        <div key={index} className={`flex items-center gap-2 p-2 rounded shadow-sm border ${tier.es_base ? 'bg-blue-50 border-blue-400' : 'bg-white border-slate-200'}`}>
-                                            <label className="flex flex-col items-center justify-center cursor-pointer mr-1 px-1" title="Marcar como Precio Base">
+                                        <div key={index} className={`flex items-center gap-1.5 p-2 rounded shadow-sm border ${tier.es_base ? 'bg-blue-50 border-blue-400' : 'bg-white border-slate-200'}`}>
+                                            <label className="flex flex-col items-center justify-center cursor-pointer shrink-0" title="Marcar como Precio Base">
                                                 <input type="radio" name="base_dist" checked={tier.es_base || false} onChange={() => setBaseDist(index)} className="w-4 h-4 text-blue-600 focus:ring-blue-500 cursor-pointer" />
                                                 <span className={`text-[8px] font-bold mt-1 ${tier.es_base ? 'text-blue-700' : 'text-slate-400'}`}>BASE</span>
                                             </label>
 
-                                            <span className="text-[10px] text-slate-500 font-bold w-9">Cant:</span>
+                                            <span className="text-[10px] text-slate-500 font-bold w-8">Cant:</span>
                                             <Input 
                                                type="number" step="1" min="0" value={tier.cantidad} 
                                                onChange={e => updateDistTier(index, 'cantidad', e.target.value)} 
                                                onKeyDown={e => { if (e.key === '.' || e.key === ',') e.preventDefault(); }}
-                                               className="h-9 text-sm font-bold w-16 text-center bg-white border-slate-300"
+                                               className={`h-9 font-bold w-[5.5rem] px-1 text-center bg-white border-slate-300 ${letraCantidad(tier.cantidad)}`}
                                             />
                                             <span className="text-[10px] text-slate-500 font-bold">unds</span>
                                             
                                             <span className="text-[10px] text-blue-700 font-bold ml-auto mr-1">Precio: $</span>
-                                            <Input type="number" step="0.01" min="0" value={tier.precio} onChange={e => updateDistTier(index, 'precio', e.target.value)} className="h-9 text-sm border-blue-300 bg-white font-bold text-blue-800 w-20 text-right"/>
-                                            <Button variant="ghost" size="icon" onClick={() => removeDistTier(index)} className="h-8 w-8 text-red-400 hover:text-red-600 hover:bg-red-50 ml-1"><Trash2 className="h-4 w-4"/></Button>
+                                            <Input type="number" step="any" min="0" value={tier.precio} onChange={e => updateDistTier(index, 'precio', e.target.value)} className="h-9 text-sm border-blue-300 bg-white font-bold text-blue-800 w-20 text-right"/>
+                                            <Button variant="ghost" size="icon" onClick={() => removeDistTier(index)} className="h-8 w-8 shrink-0 text-red-400 hover:text-red-600 hover:bg-red-50"><Trash2 className="h-4 w-4"/></Button>
                                         </div>
                                     ))}
                                 </div>

@@ -37,11 +37,15 @@ const ESTILO = {
 };
 
 const numero = (n) => Number.isInteger(n) ? n : Number(n).toFixed(2);
-const unidadCorta = (u) => (u && u.trim() ? u.trim() : 'unid.');
+const unidadCorta = (u) => {
+  const t = (u || '').trim();
+  if (!t || /^unidad/i.test(t)) return 'unds';
+  return t.toLowerCase();
+};
 
 const textoDisponible = (c) => {
   if (c.estado === 'desconocido') return 'No está en inventario';
-  if (c.estado === 'activo') return `${numero(c.disponible)}${c.unidad ? ` ${c.unidad}` : ''} en bodega`;
+  if (c.estado === 'activo') return `${numero(c.disponible)} ${unidadCorta(c.unidad)} en bodega`;
   if (c.estado === 'agotado') return 'Sin stock';
   return `${numero(c.disponible)} disp.`;
 };
@@ -73,19 +77,22 @@ const StockProducto = ({ producto, stockPorId, reservado }) => {
 
   const borde = peor === 'ok' ? 'border-slate-200' : peor === 'agotado' ? 'border-red-200' : 'border-amber-200';
   return (
-    <div className={`rounded-lg border bg-white shadow-sm overflow-hidden ${borde}`}>
-      <div className="flex items-center gap-1.5 px-2 py-1 bg-slate-50 border-b border-slate-100 text-[11px] font-bold text-slate-700">
-        <Package className="h-3.5 w-3.5 text-blue-600" /> Componentes (Stock)
+    <div className={`w-full min-w-0 rounded-lg border bg-white shadow-sm overflow-hidden ${borde}`}>
+      <div className="flex items-center gap-1 px-2 py-1 bg-slate-50 border-b border-slate-100 text-[10px] font-bold text-slate-700">
+        <Package className="h-3 w-3 shrink-0 text-blue-600" /> Componentes (Stock)
       </div>
-      <div className="px-2 py-1 space-y-0.5">
+      <div className="px-2 divide-y divide-slate-100">
         {filas.map(f => {
           const e = ESTILO[f.estado];
           const Icono = e.icono;
           return (
-            <div key={f.id} className="flex items-center gap-1.5 text-[11px]" title={f.estado === 'insuficiente' ? `Necesita ${numero(f.necesita)}, hay ${numero(f.disponible)}` : f.nombre}>
-              <Icono className={`h-3.5 w-3.5 shrink-0 ${e.color}`} />
-              <span className="flex-1 min-w-0 truncate text-slate-700">{f.estado === 'activo' ? <><span className="text-[9px] font-bold uppercase text-amber-600 mr-1">Activo</span>{f.nombre}</> : `${numero(f.necesita)}x ${f.nombre}`}</span>
-              <span className={`font-bold whitespace-nowrap ${e.texto}`}>{textoDisponible(f)}</span>
+            <div key={f.id} className="py-1 text-[10px] leading-tight" title={f.estado === 'insuficiente' ? `Necesita ${numero(f.necesita)}, hay ${numero(f.disponible)}` : f.nombre}>
+              <div className="text-slate-600 break-words">{f.estado === 'activo' ? f.nombre : `${numero(f.necesita)}x ${f.nombre}`}</div>
+              <div className="flex flex-wrap items-center gap-1 mt-0.5">
+                <Icono className={`h-3 w-3 shrink-0 ${e.color}`} />
+                {f.estado === 'activo' && <span className="text-[9px] font-bold uppercase text-amber-600">Activo</span>}
+                <span className={`font-bold ${e.texto}`}>{textoDisponible(f)}</span>
+              </div>
             </div>
           );
         })}

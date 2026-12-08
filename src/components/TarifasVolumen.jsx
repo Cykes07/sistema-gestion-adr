@@ -1,6 +1,6 @@
 import React from 'react';
 import { simboloMoneda } from '@/utils/empresa';
-import { tarifasPorVolumen } from '@/utils/preciosProducto';
+import { tarifasPorVolumen, formatoPrecio } from '@/utils/preciosProducto';
 
 const numero = (n) => (Number.isInteger(n) ? String(n) : String(Number(n.toFixed(2))));
 
@@ -16,7 +16,7 @@ const TarifasVolumen = ({ item, mayorista = false }) => {
       {tarifas.filas.map((fila, i) => (
         <div key={i} className={`flex justify-between gap-2 px-2 py-0.5 ${i === tarifas.activo ? 'bg-green-100 text-green-800 font-bold' : 'text-slate-600'}`}>
           <span className="whitespace-nowrap">≥ {numero(fila.desde)} {unidad(fila.desde)}</span>
-          <span>{simboloMoneda()}{fila.precio.toFixed(2)}</span>
+          <span>{simboloMoneda()}{formatoPrecio(fila.precio)}</span>
         </div>
       ))}
     </div>

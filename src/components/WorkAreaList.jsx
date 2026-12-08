@@ -456,7 +456,7 @@ const WorkAreaList = ({
                         <th className="px-6 py-3 whitespace-nowrap">Estado Actual</th> 
                         <th className="px-6 py-3 whitespace-nowrap text-center">Producidos / TOTAL</th>
                         <th className="px-6 py-3 whitespace-nowrap">Fecha ENTREGA</th>
-                        {mostrarEnvio && <th className="px-6 py-3 whitespace-nowrap">Enviada a Producción</th>}
+                        {mostrarEnvio && <th className="px-6 py-3 whitespace-nowrap">Responsable</th>}
                         <th className="px-6 py-3 whitespace-nowrap">Cliente</th>
                         <th className="px-6 py-3 whitespace-nowrap">Titulo</th>
                         {(user.role === 'Vendedor' || user.role === 'Administrador') && <th className="px-6 py-3 whitespace-nowrap text-center">Acciones</th>}
@@ -483,6 +483,13 @@ const WorkAreaList = ({
                                        <span className={cn("px-2 py-1 rounded shadow-sm border", order.status === 'VENTAS' ? 'bg-blue-50 text-blue-700 border-blue-200' : order.status === 'PRODUCCION' ? 'bg-amber-50 text-amber-700 border-amber-200' : order.status === 'VENTAS POR RETIRAR' ? 'bg-green-50 text-green-700 border-green-200' : order.status === 'POR COBRAR' ? 'bg-amber-50 text-amber-700 border-amber-200' : order.status === 'VERIFICACIÓN' ? 'bg-fuchsia-50 text-fuchsia-700 border-fuchsia-200' : 'bg-slate-50 text-slate-700 border-slate-200')}>
                                            {order.status}
                                        </span>
+                                       {mostrarEnvio && order.status === 'PRODUCCION' && (
+                                           order.enviada_produccion_at ? (
+                                               <span className="text-[10px] font-medium text-slate-600 whitespace-nowrap" title="Enviada a Producción">
+                                                   {fechaHoraCorta(order.enviada_produccion_at)} <span className="text-slate-400">({tiempoTranscurrido(order.enviada_produccion_at, ahora)})</span>
+                                               </span>
+                                           ) : <span className="text-[10px] font-normal text-slate-300" title="Se envió a producción antes de que el sistema guardara esta hora">Sin hora de envío</span>
+                                       )}
                                        {order.status === 'POR COBRAR' && accData.saldoFinalReal > 0.01 && (
                                            <span className="text-[9px] bg-amber-100 text-amber-800 border border-amber-200 px-1.5 py-0.5 rounded shadow-sm">Saldo: ${accData.saldoFinalReal.toFixed(2)}</span>
                                        )}
@@ -511,12 +518,8 @@ const WorkAreaList = ({
                                    </span>
                                </td>
                                {mostrarEnvio && (
-                                   <td className="px-6 py-3 whitespace-nowrap text-xs">
-                                       {order.enviada_produccion_at ? (
-                                           <span className="text-slate-700 font-medium">
-                                               {fechaHoraCorta(order.enviada_produccion_at)} <span className="text-slate-400">({tiempoTranscurrido(order.enviada_produccion_at, ahora)})</span>
-                                           </span>
-                                       ) : <span className="text-slate-300" title="Se envió a producción antes de que el sistema guardara esta hora">—</span>}
+                                   <td className="px-6 py-3 text-xs font-semibold text-slate-700 uppercase max-w-[14rem]">
+                                       {order.vendedor || <span className="text-slate-300">—</span>}
                                    </td>
                                )}
                                <td className="px-6 py-3 text-slate-800 uppercase text-xs font-semibold">{order.cliente || order.cliente_nombre}</td>

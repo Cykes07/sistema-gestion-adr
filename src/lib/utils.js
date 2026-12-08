@@ -6,10 +6,12 @@ export function cn(...inputs) {
   return twMerge(clsx(inputs))
 }
 
+// Quienes pueden ser responsables de una venta y tener su propia caja: los Vendedores y el Administrador que también vende.
+export const ROLES_DE_VENTA = ['Vendedor', 'Administrador'];
+
 export function getValidSellers(users) {
   if (!users) return [];
-  // Filter only users with role 'Vendedor'
-  return users.filter(u => u.role === 'Vendedor');
+  return users.filter(u => ROLES_DE_VENTA.includes(u.role));
 }
 
 export function formatResponsableName(user) {

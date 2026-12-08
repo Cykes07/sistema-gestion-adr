@@ -21,6 +21,7 @@ import ProductoCatalogoModal, { puedeEditarCatalogo } from './ProductoCatalogoMo
 import EmitirFacturaModal from './EmitirFacturaModal';
 import { useFacturacion } from '@/utils/facturaElectronica';
 import { historialDelCredito, fechaCorta } from '@/utils/historialCredito'; // 🔧 historial del crédito (23-oct)
+import { nombreEtapa } from '@/utils/historialEstados';
 
 // 🔧 CAMBIO 10 (Fase 1+2): sin 'CONTABILIDAD'. 'VERIFICACIÓN' se inserta
 // dinámicamente antes de 'FINALIZADA' SOLO si la orden tuvo algún pago
@@ -624,7 +625,7 @@ const OrderDetailsModal = ({ order, user, staffUsers = [], clients = [], orders 
   const empresa = empresaActual(); // 🔧 logo y datos de la empresa para la impresión
   // 🔧 NUEVO: popup del expediente del cliente (historial + editar), sin salir de la orden
   const [showClientExpediente, setShowClientExpediente] = useState(false);
-  const [showTimeline, setShowTimeline] = useState(true); // 🔧 NUEVO: abierta por defecto
+  const [showTimeline, setShowTimeline] = useState(false);
   // Nº de factura escrito desde el aviso del botón de avance. Guarda de qué orden es, para no mostrarlo en otra.
   const [facturaEscrita, setFacturaEscrita] = useState({ id: null, valor: '' });
   const [facturaGuardada, setFacturaGuardada] = useState({ id: null, valor: '' });
@@ -922,11 +923,30 @@ const OrderDetailsModal = ({ order, user, staffUsers = [], clients = [], orders 
     } catch (e) { return ''; }
   };
 
-  // 🔧 NUEVO: línea de tiempo del dinero/producto de esta orden — creación, anticipo,
-  // cada abono, saldo/retiro (o crédito), y anulación si aplica. Todo con fecha Y hora,
-  // para no tener que ir a buscar día por día en el Libro Diario.
+  // Línea de tiempo general: dinero (creación, anticipo, abonos, saldo/crédito) y cambios de etapa
+  // (ordenes.historial_estados), todo con fecha y hora y en orden cronológico.
   const getOrderTimeline = () => {
       const eventos = [];
+      const historial = Array.isArray(order.historial_estados) ? order.historial_estados : [];
+      const etapaRegistrada = (estado) => historial.some(h => h?.a === estado);
+
+      historial.forEach(h => {
+          if (!h?.fecha || !h.a) return;
+          const tono = h.a === 'ANULADA' ? ['text-red-600', 'bg-red-50', 'border-red-200', Ban]
+              : h.a === 'FINALIZADA' || h.a === 'ARCHIVADA' ? ['text-green-700', 'bg-green-50', 'border-green-200', CheckCircle2]
+              : ['text-indigo-600', 'bg-indigo-50', 'border-indigo-200', ArrowRightCircle];
+          eventos.push({
+              icono: tono[3], color: tono[0], bg: tono[1], borde: tono[2],
+              titulo: h.de ? `${nombreEtapa(h.de)} → ${nombreEtapa(h.a)}` : `Pasó a ${nombreEtapa(h.a)}`, fecha: h.fecha,
+              detalle: [h.usuario ? `Por ${h.usuario}` : null, h.a === 'ANULADA' ? order.motivoAnulacion : null].filter(Boolean).join(' — ') || null
+          });
+      });
+      if (order.enviada_produccion_at && !etapaRegistrada('PRODUCCION')) {
+          eventos.push({ icono: ArrowRightCircle, color: 'text-indigo-600', bg: 'bg-indigo-50', borde: 'border-indigo-200', titulo: 'Pasó a Producción', fecha: order.enviada_produccion_at, detalle: null });
+      }
+      if (order.finalizada_at && !etapaRegistrada('FINALIZADA')) {
+          eventos.push({ icono: CheckCircle2, color: 'text-green-700', bg: 'bg-green-50', borde: 'border-green-200', titulo: 'Finalizada', fecha: order.finalizada_at, detalle: null });
+      }
 
       // 1. Creación
       const fechaCreacion = order.created_at || order.createdAt;
@@ -981,8 +1001,8 @@ const OrderDetailsModal = ({ order, user, staffUsers = [], clients = [], orders 
           }
       }
 
-      // 5. Anulación
-      if (order.status === 'ANULADA') {
+      // 5. Anulación (órdenes anuladas antes de guardar el historial de etapas)
+      if (order.status === 'ANULADA' && !etapaRegistrada('ANULADA')) {
           const fechaAnulacion = order.updated_at || order.updatedAt;
           if (fechaAnulacion) {
               eventos.push({
@@ -1119,7 +1139,7 @@ const OrderDetailsModal = ({ order, user, staffUsers = [], clients = [], orders 
                         </div>
                         <div className="grid grid-cols-[140px_1fr] gap-2"><span className="font-bold text-right text-slate-600">Fecha:</span><span className="text-slate-900">{formatDateFull(order.createdAt || order.created_at)}</span></div>
                         <div className="grid grid-cols-[140px_1fr] gap-2"><span className="font-bold text-right text-slate-600">Fecha entrega:</span><span className={`${getFechaEntregaColor().texto} font-bold`}>{formatDateFull(order.fechaEntrega || order.fecha_entrega)} <span className={`text-xs ml-1 font-normal ${getFechaEntregaColor().chip}`}>{calculateDaysDiff(order.fechaEntrega || order.fecha_entrega)}</span></span></div>
-                         <div className="grid grid-cols-[140px_1fr] gap-2"><span className="font-bold text-right text-slate-600">Fecha Finaliz:</span><span className="text-slate-900">{isFinalizada ? formatDateFull(order.updatedAt || order.updated_at) : ''}</span></div>
+                         <div className="grid grid-cols-[140px_1fr] gap-2"><span className="font-bold text-right text-slate-600">Fecha Finaliz:</span><span className="text-slate-900">{isFinalizada ? formatDateFull(order.finalizada_at || order.updatedAt || order.updated_at) : ''}</span></div>
                         
                         <div className="grid grid-cols-[140px_1fr] gap-2 mt-4">
                             <span className="font-bold text-right text-slate-600">Cliente:</span>
@@ -1182,6 +1202,7 @@ const OrderDetailsModal = ({ order, user, staffUsers = [], clients = [], orders 
 
                         {/* 🔧 NUEVO: Línea de tiempo del dinero/producto — creación, anticipo,
                             abonos, saldo/retiro/crédito, y anulación si aplica. Con fecha y hora. */}
+                        {!isProduccion && (
                         <div className="mt-3 border-t border-slate-100 pt-3">
                             <button
                                 type="button"
@@ -1189,7 +1210,7 @@ const OrderDetailsModal = ({ order, user, staffUsers = [], clients = [], orders 
                                 className="flex items-center gap-1.5 text-xs font-bold text-slate-500 hover:text-slate-700 transition-colors"
                             >
                                 <Clock className="h-3.5 w-3.5" />
-                                Línea de Tiempo del Dinero
+                                Línea de Tiempo General
                                 {showTimeline ? <ArrowLeftCircle className="h-3 w-3 rotate-90" /> : <ArrowRightCircle className="h-3 w-3 rotate-90" />}
                             </button>
                             {showTimeline && (
@@ -1218,6 +1239,7 @@ const OrderDetailsModal = ({ order, user, staffUsers = [], clients = [], orders 
                                 </div>
                             )}
                         </div>
+                        )}
                     </div>
 
                     <div className="space-y-4">

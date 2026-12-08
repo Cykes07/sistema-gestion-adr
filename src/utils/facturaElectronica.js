@@ -1,8 +1,9 @@
-// Factura electrónica del SRI (por ahora solo ADR). El navegador habla con la función del servidor "factura-sri";
+// Factura electrónica del SRI (módulo "facturacion" del plan superior). El navegador habla con la función del servidor "factura-sri";
 // nunca con el servicio de facturación directamente.
 // En una empresa sin facturación (Carvajal, Demo) la base no tiene `sri_habilitado`: la consulta falla y el botón no aparece.
 import { useEffect, useState } from 'react';
 import { supabase } from '../supabaseClient';
+import { useModulo } from '@/utils/empresa';
 
 export const CORREO_DE_RELLENO = 'sincorreo@gmail.com';
 
@@ -31,14 +32,15 @@ export const estadoFacturacion = () => {
 };
 
 export const useFacturacion = (activo = true) => {
+  const conModulo = useModulo('facturacion');
   const [estado, setEstado] = useState(null);
   useEffect(() => {
-    if (!activo) return undefined;
+    if (!activo || !conModulo) { setEstado(null); return undefined; }
     let vivo = true;
     estadoFacturacion().then(e => { if (vivo) setEstado(e); });
     return () => { vivo = false; };
-  }, [activo]);
-  return estado;
+  }, [activo, conModulo]);
+  return conModulo ? estado : null;
 };
 
 export const correoValido = (c) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(String(c || '').trim());

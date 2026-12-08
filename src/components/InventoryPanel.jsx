@@ -96,6 +96,24 @@ const InventoryPanel = ({ user, mode = 'manage' }) => {
   // Modal Crear/Editar Material
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [editingItem, setEditingItem] = useState(null);
+  // Productos del catálogo que usan el material abierto (Componentes de Inventario); null = cargando.
+  const [productosEnlazados, setProductosEnlazados] = useState(null);
+  useEffect(() => {
+      if (!isModalOpen || !editingItem?.id) { setProductosEnlazados(null); return; }
+      let vigente = true;
+      setProductosEnlazados(null);
+      const idMaterial = String(editingItem.id);
+      supabase.from('catalogo_productos').select('id, codigo, nombre, componentes_inventario').limit(2000).then(({ data, error }) => {
+          if (!vigente) return;
+          if (error) { setProductosEnlazados({ error: true }); return; }
+          const enlazados = (data || []).flatMap(p => {
+              const comp = (p.componentes_inventario || []).find(c => c && String(c.id) === idMaterial);
+              return comp ? [{ id: p.id, codigo: p.codigo, nombre: p.nombre, cantidad: comp.cantidad, activo: !!comp.activo }] : [];
+          });
+          setProductosEnlazados(enlazados.sort((a, b) => String(a.nombre || '').localeCompare(String(b.nombre || ''))));
+      });
+      return () => { vigente = false; };
+  }, [isModalOpen, editingItem?.id]);
   
   // Modal Bodegas
   const [isBodegasModalOpen, setIsBodegasModalOpen] = useState(false);
@@ -1475,6 +1493,33 @@ const InventoryPanel = ({ user, mode = 'manage' }) => {
                                   </div>
                               )}
                           </div>
+
+                          {editingItem && (
+                              <div className="rounded-lg border border-slate-200 overflow-hidden">
+                                  <div className="bg-slate-50 px-3 py-2 border-b border-slate-200 text-[11px] font-bold text-slate-600 uppercase tracking-wider flex items-center gap-1.5">
+                                      <Package className="h-3.5 w-3.5 text-emerald-600" /> Productos del catálogo conectados
+                                      {Array.isArray(productosEnlazados) && <span className="ml-auto normal-case tracking-normal font-bold text-slate-500">{productosEnlazados.length}</span>}
+                                  </div>
+                                  {productosEnlazados === null ? (
+                                      <div className="px-3 py-3 text-xs text-slate-400 flex items-center gap-2"><Loader2 className="h-3.5 w-3.5 animate-spin" /> Buscando productos…</div>
+                                  ) : productosEnlazados.error ? (
+                                      <div className="px-3 py-3 text-xs text-red-600">No se pudo consultar el catálogo.</div>
+                                  ) : productosEnlazados.length === 0 ? (
+                                      <div className="px-3 py-3 text-xs text-slate-500">Ningún producto del catálogo usa este material todavía. Se enlaza desde el Catálogo, en "Componentes de Inventario" de cada producto.</div>
+                                  ) : (
+                                      <ul className="divide-y divide-slate-100 max-h-48 overflow-y-auto">
+                                          {productosEnlazados.map(p => (
+                                              <li key={p.id} className="px-3 py-1.5 text-xs flex items-center gap-2">
+                                                  <span className="font-mono text-[10px] text-slate-400 w-14 shrink-0">{p.codigo || '—'}</span>
+                                                  <span className="flex-1 min-w-0 font-semibold text-slate-700 uppercase">{p.nombre}</span>
+                                                  {p.activo && <span className="text-[9px] font-bold uppercase text-amber-600 shrink-0">Activo</span>}
+                                                  <span className="text-slate-500 shrink-0 whitespace-nowrap">{p.cantidad} por unidad</span>
+                                              </li>
+                                          ))}
+                                      </ul>
+                                  )}
+                              </div>
+                          )}
                       </div>
                       <div className="bg-slate-50 p-4 border-t border-slate-200 flex justify-end gap-3 shrink-0">
                           <Button variant="outline" onClick={() => setIsModalOpen(false)} className="font-semibold">Cancelar</Button>

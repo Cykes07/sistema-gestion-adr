@@ -1,14 +1,16 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { supabase } from '../supabaseClient';
-import { Building2, Image as ImageIcon, Palette, Percent, Save, Loader2, Upload, RotateCcw, Check, AlertTriangle, Clock, Blocks, Package, TrendingUp, LogIn, User, Lock } from 'lucide-react';
+import { Building2, Image as ImageIcon, Palette, Percent, Save, Loader2, Upload, RotateCcw, Check, AlertTriangle, Clock, Blocks, Package, TrendingUp, LogIn, User, Lock, Receipt } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/Text';
 import { useToast } from '@/components/ui/use-toast';
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/components/ui/card';
 import { EMPRESA_POR_DEFECTO, MONEDAS, TEMAS, INTERVALOS_ENTREGA, MODULOS, completarEmpresa, guardarEmpresa, previsualizarEmpresa, imagenADataUrl, normalizarDominio, moduloEnPlan, esLogoDeTexto, esInstanciaADR } from '@/utils/empresa';
 
-const ICONO_MODULO = { inventario: Package, comisiones: TrendingUp };
 import { listaDeHorarios } from '@/utils/horariosEntrega';
+import LogoSobreOscuro from './LogoSobreOscuro';
+
+const ICONO_MODULO = { inventario: Package, comisiones: TrendingUp, facturacion: Receipt };
 
 // 🔧 NUEVO (23-oct): módulo "Configuración de la Empresa" (solo Administrador).
 // Todo lo de aquí se guarda en configuracion_global (fila id = 1): los datos de la empresa en la columna `empresa` (jsonb)
@@ -44,6 +46,7 @@ const ConfiguracionEmpresa = () => {
     const inputLogo = useRef(null);
     const inputFavicon = useRef(null);
     const inputFondo = useRef(null);
+    const inputLogoOscuro = useRef(null);
 
     useEffect(() => {
         (async () => {
@@ -225,6 +228,20 @@ const ConfiguracionEmpresa = () => {
                                     </div>
                                     <p className="text-xs text-slate-400">Foto horizontal (por ejemplo 1600 × 1000). Se oscurece con el color del sistema para que el texto se lea bien.</p>
                                 </div>
+                                <div className="space-y-2">
+                                    <label className="text-sm font-medium text-slate-700">Logo para fondo oscuro (opcional)</label>
+                                    <div className="flex items-center gap-4">
+                                        <div className="w-40 h-24 rounded-lg overflow-hidden border border-slate-300 shrink-0 flex items-center justify-center p-3" style={{ backgroundColor: 'rgb(var(--tema-menu))' }}>
+                                            <LogoSobreOscuro logo={form.logo} logoOscuro={form.logoOscuro} className="max-h-12 max-w-full object-contain" placa="px-2 py-1" />
+                                        </div>
+                                        <div className="space-y-2">
+                                            <input ref={inputLogoOscuro} type="file" accept="image/*" className="hidden" onChange={(e) => subirImagen(e, 'logoOscuro')} />
+                                            <Button type="button" variant="outline" onClick={() => inputLogoOscuro.current?.click()} className="gap-2"><Upload className="h-4 w-4" /> Subir logo claro</Button>
+                                            {form.logoOscuro && <Button type="button" variant="ghost" onClick={() => cambiar('logoOscuro', '')} className="gap-2 text-slate-500"><RotateCcw className="h-4 w-4" /> Quitar</Button>}
+                                        </div>
+                                    </div>
+                                    <p className="text-xs text-slate-400">Sin este logo, el sistema usa el logo principal: si es PNG con fondo transparente lo pone en blanco; si tiene fondo propio, lo muestra en sus colores sobre una placa blanca. Si quiere otra versión (por ejemplo, el logo en blanco), súbala aquí.</p>
+                                </div>
                                 <div className="space-y-1.5">
                                     <label className="text-sm font-medium text-slate-700">Dominio de usuario</label>
                                     <Input value={form.dominioUsuario} placeholder="Ej: @miempresa.com" maxLength={60} onChange={(e) => cambiar('dominioUsuario', e.target.value)} />
@@ -239,11 +256,11 @@ const ConfiguracionEmpresa = () => {
                                         {form.loginFondo && <img src={form.loginFondo} alt="" className="absolute inset-0 h-full w-full object-cover" />}
                                         <div className="absolute inset-0" style={{ background: 'linear-gradient(100deg, rgb(var(--tema-menu) / 0.97) 0%, rgb(var(--tema-menu) / 0.86) 50%, rgb(var(--tema-menu) / 0.5) 100%)' }} />
                                         <div className="relative">
-                                            <img src={form.logo} alt="" className="h-6 max-w-[110px] object-contain object-left brightness-0 invert" />
+                                            <LogoSobreOscuro logo={form.logo} logoOscuro={form.logoOscuro} className="h-6 max-w-[110px] object-contain object-left" placa="px-1.5 py-1" />
                                             <div className="mt-3 h-0.5 w-6 rounded-full bg-blue-500" />
                                             <p className="mt-3 text-[15px] font-extrabold leading-tight">Gestión inteligente<br />para tu <span className="text-blue-400">negocio</span></p>
                                         </div>
-                                        <p className="relative text-[8px] text-white/60 border-t border-white/15 pt-1.5">Powered by <span className="font-semibold text-white">ADR Print System</span></p>
+                                        <p className="relative text-[8px] text-white/60 border-t border-white/15 pt-1.5">Powered by <span className="font-semibold text-white">ADR Company</span></p>
                                     </div>
                                     <div className="flex items-center justify-center p-3">
                                         <div className="w-full bg-white rounded-lg shadow border border-slate-100 p-3 space-y-2">
@@ -339,6 +356,18 @@ const ConfiguracionEmpresa = () => {
 
                             <div>
                                 <p className={ETIQUETA_VISTA}>Así se verá la factura electrónica (RIDE)</p>
+                                <div className="relative">
+                                {(!moduloEnPlan('facturacion') || form.moduloFacturacion === 'no') && (
+                                    <div className="absolute inset-0 z-10 flex items-center justify-center rounded-lg bg-white/60 backdrop-blur-[1px]">
+                                        <div className="max-w-[16rem] rounded-xl border-2 border-dashed border-slate-300 bg-white/95 px-4 py-3 text-center shadow-sm">
+                                            <span className="inline-flex items-center gap-1 text-[11px] font-bold text-slate-500 bg-slate-50 border border-slate-200 rounded-full px-2 py-0.5"><Lock className="h-3 w-3" /> {moduloEnPlan('facturacion') ? 'Apagado' : 'No incluido'}</span>
+                                            <p className="mt-2 font-bold text-slate-700 text-sm">Facturación Electrónica</p>
+                                            <p className="text-[11px] font-bold uppercase tracking-wide text-slate-400">{moduloEnPlan('facturacion') ? 'Enciéndalo en Módulos del Sistema' : 'Disponible en un plan superior'}</p>
+                                            {!moduloEnPlan('facturacion') && <p className="text-xs text-slate-600 mt-1 font-medium">Para activarlo, contacta a ADR Company.</p>}
+                                        </div>
+                                    </div>
+                                )}
+                                <div className={!moduloEnPlan('facturacion') || form.moduloFacturacion === 'no' ? 'opacity-40 pointer-events-none select-none' : ''}>
                                 {(() => {
                                     const clave = claveDeEjemplo(form.ruc);
                                     const pIva = Number(iva) || 0;
@@ -386,6 +415,8 @@ const ConfiguracionEmpresa = () => {
                                         </div>
                                     );
                                 })()}
+                                </div>
+                                </div>
                                 <p className="text-[10px] text-slate-400 mt-1">Ejemplo con datos ficticios. La factura electrónica está en desarrollo: el diseño final puede cambiar un poco.</p>
                             </div>
                             </div>
@@ -467,7 +498,7 @@ const ConfiguracionEmpresa = () => {
                                         </div>
                                         <p className="text-[11px] font-bold uppercase tracking-wide mt-0.5 text-slate-400">Disponible en un plan superior</p>
                                         <p className="text-xs text-slate-500 mt-2 leading-relaxed">{m.descripcion}</p>
-                                        <p className="text-xs text-slate-600 mt-2 font-medium">Para activarlo, contacta a ADR Print System.</p>
+                                        <p className="text-xs text-slate-600 mt-2 font-medium">Para activarlo, contacta a ADR Company.</p>
                                     </div>
                                 </div>
                             );

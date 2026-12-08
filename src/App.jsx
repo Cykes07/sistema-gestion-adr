@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { supabase } from './supabaseClient';
 import { isUserInList } from '@/utils/userMatch';
+import { cambioDeEstado } from '@/utils/historialEstados';
 import { Menu, Settings, X, Loader2, PlusCircle, FileText } from 'lucide-react'; 
 import { Button } from '@/components/ui/button';
 import { Toaster } from '@/components/ui/toaster';
@@ -258,7 +259,7 @@ function App() {
       // de "mis órdenes" funcione por ID en vez de por nombre (ver src/utils/userMatch.js)
       // 🔧 FIX: 'pagos_verificados' (checks del Admin en "Pagos por Verificar") no estaba en esta lista, así que
       // se perdían al recargar y cada 5 s con el refresco; además Ventas no podía ver qué pagos ya se verificaron.
-      const colOrdenes = 'id, order_number, cliente_id, cliente_nombre, tipo_trabajo, tipoOrden, fecha_entrega, vendedor, vendedor_ids, notas, prioridad, origenProformaInfo, productos, financials, anticipo, retencion, forma_pago_anticipo, nota_anticipo, credito_vence_anticipo, esDistribuidor, status, created_at, updated_at, recibido_por_anticipo, recibido_por_anticipo_id, recibido_por_saldo, recibido_por_saldo_id, abonos, motivoAnulacion, ruc, cliente_telefono, pagos_verificados, enviada_produccion_at';
+      const colOrdenes = 'id, order_number, cliente_id, cliente_nombre, tipo_trabajo, tipoOrden, fecha_entrega, vendedor, vendedor_ids, notas, prioridad, origenProformaInfo, productos, financials, anticipo, retencion, forma_pago_anticipo, nota_anticipo, credito_vence_anticipo, esDistribuidor, status, created_at, updated_at, recibido_por_anticipo, recibido_por_anticipo_id, recibido_por_saldo, recibido_por_saldo_id, abonos, motivoAnulacion, ruc, cliente_telefono, pagos_verificados, enviada_produccion_at, finalizada_at, historial_estados';
 
       // 🔧 FIX (mismo bug): `ordenes` también se paginaba de más — con 1000+
       // órdenes, las más viejas (o según cómo cayera el corte) desaparecían solas.
@@ -626,7 +627,7 @@ function App() {
           return;
       }
       try { 
-          const { error } = await supabase.from('ordenes').update({ status: 'ANULADA' }).eq('id', orderId); 
+          const { error } = await supabase.from('ordenes').update(cambioDeEstado(orderToAnulate, 'ANULADA', user)).eq('id', orderId); 
           if (error) throw error; 
           toast({ title: "Orden Anulada" }); 
           setViewOrder(null); 
@@ -670,8 +671,9 @@ function App() {
             }
         }
         try {
-            const cambios = { status: nextStatus };
+            const cambios = cambioDeEstado(order, nextStatus, user);
             if (nextStatus === 'PRODUCCION') cambios.enviada_produccion_at = new Date().toISOString();
+            if (nextStatus === 'FINALIZADA') cambios.finalizada_at = new Date().toISOString();
             if (currentStatus === 'VENTAS' && esVentaCorta(order) && moduloActivo('inventario', empresa)) {
                 const { productos, descontados, negativos } = await descontarVentaCorta(order, user.name);
                 if (descontados > 0) cambios.productos = productos;
@@ -696,7 +698,7 @@ function App() {
     if (idx > 0) {
         const prevStatus = flow[idx - 1];
         try {
-            const { error } = await supabase.from('ordenes').update({ status: prevStatus }).eq('id', order.id);
+            const { error } = await supabase.from('ordenes').update(cambioDeEstado(order, prevStatus, user)).eq('id', order.id);
             if(error) throw error;
             toast({ title: "Estado Revertido", description: `La orden regresó a ${prevStatus}` });
         } catch (error) { toast({ title: "Error", description: "No se pudo revertir el estado.", variant: "destructive" }); }
@@ -716,7 +718,7 @@ function App() {
       } catch (error) { toast({ title: "Error", description: "No se guardó el estado de producción", variant: "destructive" }); }
   };
 
-  const handleArchiveOrder = async (order) => { await supabase.from('ordenes').update({ status: 'ARCHIVADA' }).eq('id', order.id); setViewOrder(null); toast({ title: "Orden Archivada" }); };
+  const handleArchiveOrder = async (order) => { await supabase.from('ordenes').update(cambioDeEstado(order, 'ARCHIVADA', user)).eq('id', order.id); setViewOrder(null); toast({ title: "Orden Archivada" }); };
 
   if (!user) return <><Login onLogin={handleLogin} /><Toaster /></>;
   if (pendingDeepLink) return (

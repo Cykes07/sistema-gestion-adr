@@ -3,6 +3,7 @@ import { monedaActual, useModulo } from '@/utils/empresa'; // 🔧 moneda de Con
 import { BarChart3, TrendingUp, Calendar, Filter, Download, FileSpreadsheet, Users, DollarSign } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { supabase } from '../supabaseClient';
+import { ROLES_DE_VENTA } from '@/lib/utils';
 import { isUserInList } from '@/utils/userMatch';
 // Reglas de comisión (qué cuenta como "finalizada", ciclo extra del crédito): archivo compartido con la tarjeta del Inicio.
 import { finalizadaPropiaEnRango, creditoDelMesAnteriorEnRango, montoComision } from '@/utils/comisiones';
@@ -81,7 +82,7 @@ const StatisticsCharts = ({
 
   useEffect(() => {
       const fetchStaff = async () => {
-          const { data } = await supabase.from('profiles').select('id, full_name').eq('role', 'Vendedor').order('full_name');
+          const { data } = await supabase.from('profiles').select('id, full_name, role').in('role', ROLES_DE_VENTA).order('full_name');
           if (data) setStaffList(data);
       };
       fetchStaff();
@@ -177,7 +178,7 @@ const StatisticsCharts = ({
   const commissionsData = useMemo(() => {
     const stats = {};
     staffList.forEach(u => {
-        stats[u.id] = { id: u.id, name: u.full_name, totalSales: 0, finalizedSales: 0, orderCount: 0, finalizedOrderCount: 0, carrySales: 0, carryOrderCount: 0 };
+        stats[u.id] = { id: u.id, name: u.full_name, role: u.role, totalSales: 0, finalizedSales: 0, orderCount: 0, finalizedOrderCount: 0, carrySales: 0, carryOrderCount: 0 };
     });
 
     // Ventas Totales y N° de Órdenes: según la fecha de CREACIÓN de la orden
@@ -215,6 +216,7 @@ const StatisticsCharts = ({
 
     return Object.values(stats)
         .filter(s => !vendedorFilterId || s.id === vendedorFilterId) // si hay filtro, solo esa fila
+        .filter(s => s.role !== 'Administrador' || s.id === vendedorFilterId || s.orderCount > 0 || s.finalizedOrderCount > 0 || s.carryOrderCount > 0)
         .sort((a, b) => b.totalSales - a.totalSales);
   }, [filteredOrders, ordenesFinalizadasEnRango, idsArrastre, staffList, vendedorFilterId]);
 
