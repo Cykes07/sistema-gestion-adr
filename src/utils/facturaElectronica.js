@@ -43,4 +43,4 @@ export const useFacturacion = (activo = true) => {
   return conModulo ? estado : null;
 };
 
-export const correoValido = (c) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(String(c || '').trim());
+export const correoValido = (c) => /^[a-z0-9.!#$%&'*+/=?^_`{|}~-]+@[a-z0-9-]+(\.[a-z0-9-]+)+$/i.test(String(c || '').trim());

@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useRef } from 'react';
+import { createPortal } from 'react-dom';
 import { supabase } from '../supabaseClient';
-import { Building2, Image as ImageIcon, Palette, Percent, Save, Loader2, Upload, RotateCcw, Check, AlertTriangle, Clock, Blocks, Package, TrendingUp, LogIn, User, Lock, Receipt } from 'lucide-react';
+import { Building2, Image as ImageIcon, Palette, Percent, Save, Loader2, Upload, RotateCcw, Check, AlertTriangle, Clock, Blocks, Package, TrendingUp, LogIn, User, Lock, Receipt, FlaskConical } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/Text';
 import { useToast } from '@/components/ui/use-toast';
@@ -8,7 +9,9 @@ import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/com
 import { EMPRESA_POR_DEFECTO, MONEDAS, TEMAS, INTERVALOS_ENTREGA, MODULOS, completarEmpresa, guardarEmpresa, previsualizarEmpresa, imagenADataUrl, normalizarDominio, moduloEnPlan, esLogoDeTexto, esInstanciaADR } from '@/utils/empresa';
 
 import { listaDeHorarios } from '@/utils/horariosEntrega';
+import { useFacturacion } from '@/utils/facturaElectronica';
 import LogoSobreOscuro from './LogoSobreOscuro';
+import EmitirFacturaModal from './EmitirFacturaModal';
 
 const ICONO_MODULO = { inventario: Package, comisiones: TrendingUp, facturacion: Receipt };
 
@@ -47,6 +50,8 @@ const ConfiguracionEmpresa = () => {
     const inputFavicon = useRef(null);
     const inputFondo = useRef(null);
     const inputLogoOscuro = useRef(null);
+    const facturacion = useFacturacion();
+    const [probandoFactura, setProbandoFactura] = useState(false);
 
     useEffect(() => {
         (async () => {
@@ -417,7 +422,13 @@ const ConfiguracionEmpresa = () => {
                                 })()}
                                 </div>
                                 </div>
-                                <p className="text-[10px] text-slate-400 mt-1">Ejemplo con datos ficticios. La factura electrónica está en desarrollo: el diseño final puede cambiar un poco.</p>
+                                <p className="text-[10px] text-slate-400 mt-1">Ejemplo con datos ficticios: el diseño final puede cambiar un poco.</p>
+                                {facturacion && (
+                                    <div className="mt-3 flex flex-wrap items-center gap-3 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2">
+                                        <Button type="button" onClick={() => setProbandoFactura(true)} className="bg-emerald-600 hover:bg-emerald-700 text-white gap-2 shrink-0"><FlaskConical className="h-4 w-4" /> Probar factura electrónica</Button>
+                                        <p className="text-xs text-amber-900 flex-1 min-w-[12rem]">Hace una factura de prueba y la envía a su correo. No tiene validez, no gasta numeración y no cambia ninguna orden.</p>
+                                    </div>
+                                )}
                             </div>
                             </div>
                         </div>
@@ -526,6 +537,7 @@ const ConfiguracionEmpresa = () => {
                     </CardContent>
                 </Card>
             </div>
+            {probandoFactura && createPortal(<EmitirFacturaModal prueba estado={facturacion} onClose={() => setProbandoFactura(false)} />, document.body)}
         </div>
     );
 };
