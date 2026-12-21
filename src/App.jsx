@@ -136,6 +136,18 @@ const getWorkflowForOrder = (order) => {
 // búsqueda puntual (ej. el chequeo de "cliente duplicado" en ClientForm.jsx,
 // que sí los encontraba por nombre/RUC exacto) los seguía viendo. Esta función
 // pagina con `.range()` hasta traer TODAS las filas, sin importar cuántas sean.
+// Columnas de `ordenes` que usa la app. Si una pantalla lee una columna nueva de `orders`, hay que sumarla aquí.
+const COL_ORDENES = 'id, order_number, cliente_id, cliente_nombre, tipo_trabajo, tipoOrden, fecha_entrega, vendedor, vendedor_ids, notas, prioridad, origenProformaInfo, productos, financials, anticipo, retencion, forma_pago_anticipo, nota_anticipo, credito_vence_anticipo, esDistribuidor, status, created_at, updated_at, recibido_por_anticipo, recibido_por_anticipo_id, recibido_por_saldo, recibido_por_saldo_id, abonos, motivoAnulacion, ruc, cliente_telefono, pagos_verificados, enviada_produccion_at, finalizada_at, historial_estados';
+const CAMPOS_ORDEN = new Set(COL_ORDENES.split(',').map(c => c.trim()));
+
+// Lo que llega por el canal en vivo, solo con las columnas de la app. Un dato largo sin cambios puede no venir
+// completo en el aviso: si antes era una lista u objeto y ahora llega texto, se conserva el anterior.
+const camposDelAviso = (registro, anterior = {}) => Object.fromEntries(
+    Object.entries(registro || {}).filter(([k, v]) =>
+        CAMPOS_ORDEN.has(k) && v !== undefined &&
+        !(anterior[k] !== null && typeof anterior[k] === 'object' && typeof v === 'string'))
+);
+
 const fetchAllRows = async (table, selectCols = '*', orderBy = null) => {
     const PAGE_SIZE = 1000;
     let all = [];
@@ -233,58 +245,64 @@ function App() {
   // guarda si ya se avis\u00f3, para avisar UNA sola vez por corte y volver a poder
   // avisar si pasa de nuevo m\u00e1s adelante (se resetea apenas una carga funciona).
   const fetchErrorWarnedRef = useRef(false);
+  // Una sola carga completa a la vez: si piden otra mientras tanto, se repite una vez al terminar.
+  const cargandoDatosRef = useRef(false);
+  const recargarDespuesRef = useRef(false);
+  const ultimaCargaRef = useRef(0);
+  const mapaClientesRef = useRef(new Map());
 
   const normalizeText = (text) => {
     if (!text) return "";
     return String(text).toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "").trim();
   };
 
+  // RUC, cédula y teléfono de la ficha del cliente (se busca por nombre, sin tildes ni mayúsculas).
+  const enriquecerOrden = (orden) => {
+    const clienteEncontrado = mapaClientesRef.current.get(normalizeText(orden.cliente || orden.cliente_nombre));
+    const rucEncontrado = clienteEncontrado ? (clienteEncontrado.empresa || clienteEncontrado.ruc || clienteEncontrado.cedula || clienteEncontrado.identificacion || '') : '';
+    return { ...orden, ruc: String(rucEncontrado), cedula: String(rucEncontrado), telefono: clienteEncontrado ? (clienteEncontrado.telefono || '') : '' };
+  };
+
+  // Trae una sola orden completa (después de un aviso en vivo), en vez de volver a descargar todo.
+  const refrescarOrden = async (id) => {
+    const { data, error } = await supabase.from('ordenes').select(COL_ORDENES).eq('id', id).maybeSingle();
+    if (error || !data) return;
+    setOrders(prev => prev.map(o => o.id === id ? enriquecerOrden(data) : o));
+  };
+
   const fetchAllData = async (userOverride = null) => {
+    const currentUser = userOverride || user;
+    if (!currentUser) return;
+    if (cargandoDatosRef.current) { recargarDespuesRef.current = true; return; }
+    cargandoDatosRef.current = true;
     try {
-      const currentUser = userOverride || user; 
-      if (!currentUser) return;
 
       // 🔧 FIX (bug reportado): antes era `select('*')` sin paginar — cortaba en
       // 1000 filas sin avisar. Ahora trae TODOS los clientes, sin importar cuántos
       // haya (ver `fetchAllRows` arriba).
-      const clientesData = await fetchAllRows('clientes', '*', { column: 'id', ascending: true });
+      // Las cuatro consultas van al mismo tiempo, no una detrás de otra.
+      const [clientesData, { data: profilesData }, ordenesData, proformasData] = await Promise.all([
+          fetchAllRows('clientes', '*', { column: 'id', ascending: true }),
+          supabase.from('profiles').select('id, full_name, role').order('full_name'),
+          fetchAllRows('ordenes', COL_ORDENES, { column: 'created_at', ascending: false }),
+          fetchAllRows('proformas', '*', { column: 'created_at', ascending: false }),
+      ]);
       if (clientesData) setClients(clientesData);
-
-      const { data: profilesData } = await supabase.from('profiles').select('id, full_name, role').order('full_name');
       if (profilesData) {
           setStaffUsers(profilesData.map(p => ({ id: p.id, name: p.full_name, role: p.role })));
       }
 
-      // 🔧 REFACTOR: agregamos vendedor_ids / recibido_por_*_id para que el filtrado
-      // de "mis órdenes" funcione por ID en vez de por nombre (ver src/utils/userMatch.js)
-      // 🔧 FIX: 'pagos_verificados' (checks del Admin en "Pagos por Verificar") no estaba en esta lista, así que
-      // se perdían al recargar y cada 5 s con el refresco; además Ventas no podía ver qué pagos ya se verificaron.
-      const colOrdenes = 'id, order_number, cliente_id, cliente_nombre, tipo_trabajo, tipoOrden, fecha_entrega, vendedor, vendedor_ids, notas, prioridad, origenProformaInfo, productos, financials, anticipo, retencion, forma_pago_anticipo, nota_anticipo, credito_vence_anticipo, esDistribuidor, status, created_at, updated_at, recibido_por_anticipo, recibido_por_anticipo_id, recibido_por_saldo, recibido_por_saldo_id, abonos, motivoAnulacion, ruc, cliente_telefono, pagos_verificados, enviada_produccion_at, finalizada_at, historial_estados';
-
-      // 🔧 FIX (mismo bug): `ordenes` también se paginaba de más — con 1000+
-      // órdenes, las más viejas (o según cómo cayera el corte) desaparecían solas.
-      const ordenesData = await fetchAllRows('ordenes', colOrdenes, { column: 'created_at', ascending: false });
-      
-      // 🔧 FIX: antes cada Vendedor solo veía SUS PROPIAS cotizaciones (filtro
-      // .ilike('responsable_nombre', su nombre)). El pedido fue que todos los
-      // vendedores vean todas las cotizaciones de cualquiera, por si alguien
-      // falta y otro necesita retomar/consultar su trabajo.
-      let proformasQuery = supabase.from('proformas').select('*').order('created_at', { ascending: false });
-
-      const { data: proformasData } = await proformasQuery;
       if (proformasData) setProformas(proformasData);
 
       if (ordenesData && clientesData) {
-        const ordenesEnriquecidas = ordenesData.map(orden => {
-          const nombreOrden = normalizeText(orden.cliente || orden.cliente_nombre);
-          const clienteEncontrado = clientesData.find(c => {
-             const nombreCliente = normalizeText(c.nombre || c.full_name);
-             return nombreCliente === nombreOrden;
-          });
-          const rucEncontrado = clienteEncontrado ? (clienteEncontrado.empresa || clienteEncontrado.ruc || clienteEncontrado.cedula || clienteEncontrado.identificacion || '') : '';
-          return { ...orden, ruc: String(rucEncontrado), cedula: String(rucEncontrado), telefono: clienteEncontrado ? (clienteEncontrado.telefono || '') : '' };
-        });
-        setOrders(ordenesEnriquecidas);
+        // Antes se recorría toda la lista de clientes por cada orden (millones de comparaciones en cada carga).
+        const mapaClientes = new Map();
+        for (const c of clientesData) {
+          const clave = normalizeText(c.nombre || c.full_name);
+          if (!mapaClientes.has(clave)) mapaClientes.set(clave, c);
+        }
+        mapaClientesRef.current = mapaClientes;
+        setOrders(ordenesData.map(enriquecerOrden));
       } else if (ordenesData) {
         setOrders(ordenesData);
       }
@@ -298,6 +316,7 @@ function App() {
           }
       }
       fetchErrorWarnedRef.current = false; // se pudo cargar todo bien: listo para avisar de nuevo si algo vuelve a fallar
+      ultimaCargaRef.current = Date.now();
     } catch (error) {
       console.error("Error cargando datos:", error);
       // 🔧 FIX (bug reportado): antes esto quedaba SOLO en la consola — el
@@ -311,6 +330,12 @@ function App() {
               variant: "destructive",
               duration: 8000,
           });
+      }
+    } finally {
+      cargandoDatosRef.current = false;
+      if (recargarDespuesRef.current) {
+        recargarDespuesRef.current = false;
+        fetchAllData(currentUser);
       }
     }
   };
@@ -413,7 +438,16 @@ function App() {
   useEffect(() => {
     if (!user) return;
 
-    const intervalId = setInterval(() => { fetchAllData(user); }, 5000); 
+    // Los cambios de órdenes llegan al instante por el canal de abajo. La carga completa (clientes, cotizaciones y
+    // lo que el canal no haya avisado) es cada minuto y solo con la pestaña a la vista: antes era cada 5 s en todas
+    // las computadoras y las lentas no alcanzaban a terminar una antes de la siguiente.
+    const intervalId = setInterval(() => {
+      if (document.visibilityState === 'visible') fetchAllData(user);
+    }, 60000);
+    const alVolver = () => {
+      if (document.visibilityState === 'visible' && Date.now() - ultimaCargaRef.current > 15000) fetchAllData(user);
+    };
+    document.addEventListener('visibilitychange', alVolver);
 
     const channel = supabase
       .channel('realtime_ordenes_global')
@@ -477,21 +511,25 @@ function App() {
 
         setOrders(prevOrders => {
             if (eventType === 'INSERT') {
-                return [newRecord, ...prevOrders];
+                if (prevOrders.some(o => o.id === newRecord.id)) return prevOrders;
+                return [enriquecerOrden(camposDelAviso(newRecord)), ...prevOrders];
             }
             if (eventType === 'UPDATE') {
-                return prevOrders.map(o => o.id === newRecord.id ? { ...o, ...newRecord } : o);
+                return prevOrders.map(o => o.id === newRecord.id ? enriquecerOrden({ ...o, ...camposDelAviso(newRecord, o) }) : o);
             }
             if (eventType === 'DELETE') return prevOrders.filter(o => o.id !== oldRecord.id);
             return prevOrders;
         });
-
-        setTimeout(() => fetchAllData(user), 1000);
+        if (eventType === 'UPDATE' && newRecord?.id != null) refrescarOrden(newRecord.id);
       })
-      .subscribe();
+      .subscribe((estado) => {
+        // Si el canal se cortó (internet, PC suspendida) y vuelve, se trae todo por si se perdió algún aviso.
+        if (estado === 'SUBSCRIBED' && ultimaCargaRef.current && Date.now() - ultimaCargaRef.current > 15000) fetchAllData(user);
+      });
 
     return () => {
       clearInterval(intervalId);
+      document.removeEventListener('visibilitychange', alVolver);
       supabase.removeChannel(channel);
     };
   }, [user, toast]); 

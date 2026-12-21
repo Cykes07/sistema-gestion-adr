@@ -173,6 +173,7 @@ const OrdersPanel = ({
               ...(order.financials || {}),
               // ...ni el Nº de factura, ni el crédito de la original.
               nroFactura: '',
+              facturaElectronica: null,
               formaPagoSaldo: 'No aplica',
               creditoVenceSaldo: '',
               historialFechasCredito: [],

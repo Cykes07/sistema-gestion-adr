@@ -202,7 +202,13 @@ const OrderForm = ({ currentUser, clients = [], staffUsers = [], orders = [], on
   // 🔧 CAMBIO 10 (Fase 3): el Nº de factura lo edita Ventas en CUALQUIER paso; solo se
   // bloquea cuando la orden ya está cerrada.
   const isOrdenCerrada = ['ANULADA', 'ARCHIVADA', 'FINALIZADA'].includes(initialData?.status);
-  const isNroFacturaReadOnly = isOrdenCerrada;
+  const facturaElectronicaOrden = (() => {
+      try {
+          const fin = typeof initialData?.financials === 'string' ? JSON.parse(initialData.financials) : initialData?.financials;
+          return fin?.facturaElectronica?.id ? fin.facturaElectronica : null;
+      } catch (e) { return null; }
+  })();
+  const isNroFacturaReadOnly = isOrdenCerrada || !!facturaElectronicaOrden;
 
   const canEditRetention = !isBottomReadOnly || (isVendedor && (initialData?.status === 'VENTAS POR RETIRAR' || initialData?.status === 'POR COBRAR'));
 
@@ -1075,6 +1081,19 @@ const OrderForm = ({ currentUser, clients = [], staffUsers = [], orders = [], on
             }))()
         ]);
 
+        // La factura electrónica pudo emitirse mientras esta pantalla estaba abierta: se toma de la base para no borrarla.
+        let facturaElectronica = null;
+        let nroFacturaFinal = formData.nroFactura;
+        if (initialData?.id && initialData.status !== 'BORRADOR') {
+            const { data: actual, error: errorActual } = await supabase.from('ordenes').select('financials').eq('id', initialData.id).single();
+            if (errorActual) throw errorActual;
+            const finActual = typeof actual?.financials === 'string' ? JSON.parse(actual.financials) : actual?.financials;
+            if (finActual?.facturaElectronica?.id) {
+                facturaElectronica = finActual.facturaElectronica;
+                nroFacturaFinal = finActual.facturaElectronica.numero || finActual.nroFactura || nroFacturaFinal;
+            }
+        }
+
         const payload = {
             cliente_id: formData.clienteId, cliente_nombre: formData.cliente, tipo_trabajo: finalTitle, tipoOrden: formData.tipoOrden, fecha_entrega: formData.fechaEntrega || null,
             ruc: selectedClientData?.empresa || null, cliente_telefono: selectedClientData?.telefono || null, // 🔧 NUEVO: snapshot de datos del cliente para el recibo
@@ -1085,7 +1104,8 @@ const OrderForm = ({ currentUser, clients = [], staffUsers = [], orders = [], on
                 ivaPercentage: formData.ivaPercentage, retentionPercent: formData.retentionPercent, retencion: formData.retencion,
                 formaPagoSaldo: formData.formaPagoSaldo, creditoVenceSaldo: formData.creditoVenceSaldo, notaSaldo: formData.notaSaldo,
                 aplicarIva: formData.aplicarIva, preciosIncluyenIva: formData.preciosIncluyenIva, observaciones: formData.observaciones,
-                nroFactura: formData.nroFactura,
+                nroFactura: nroFacturaFinal,
+                ...(facturaElectronica ? { facturaElectronica } : {}),
                 historialFechasCredito: newHistorial
             },
             anticipo: formData.anticipo, retencion: formData.retencion, forma_pago_anticipo: finalPaymentString,
@@ -1988,6 +2008,9 @@ const OrderForm = ({ currentUser, clients = [], staffUsers = [], orders = [], on
                      <p className="text-xs text-blue-700 mt-0.5 leading-snug">Ventas registra el número de la factura antes de finalizar.</p>
                      {nroFacturaObligatorio && (
                          <p className="text-[11px] text-amber-700 font-bold mt-1 leading-snug">Obligatorio: esta orden lleva IVA, no se podrá finalizar sin el número de factura.</p>
+                     )}
+                     {facturaElectronicaOrden && (
+                         <p className="text-[11px] text-emerald-700 font-bold mt-1 leading-snug">Factura electrónica autorizada por el SRI: el número no se cambia.</p>
                      )}
                  </div>
                  <div className="w-full sm:w-1/2 relative">

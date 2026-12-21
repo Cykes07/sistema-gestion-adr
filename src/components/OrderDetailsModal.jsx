@@ -192,8 +192,44 @@ const InlineComprobante = ({ items = [], onClickImage }) => {
     );
 };
 
+// Producción guarda cada producto sobre lo que hay AHORA en la base, no sobre lo que se cargó al abrir la orden.
+const leerProductosOrden = async (ordenId) => {
+    const { data, error } = await supabase.from('ordenes').select('productos').eq('id', ordenId).single();
+    if (error) throw error;
+    return Array.isArray(data?.productos) ? data.productos : [];
+};
+
+const mismaDescripcion = (a, b) => String(a || '').trim() === String(b || '').trim();
+
+// Suma o resta stock solo si nadie lo cambió entre la lectura y la escritura; si lo cambiaron, vuelve a leer.
+const moverStock = async (materialId, delta) => {
+    for (let intento = 0; intento < 6; intento++) {
+        const { data: fila, error } = await supabase.from('inventario').select('cantidad').eq('id', materialId).single();
+        if (error) throw error;
+        const nuevo = Math.round((Number(fila?.cantidad || 0) + delta) * 10000) / 10000;
+        if (intento === 5) {
+            const { error: errFinal } = await supabase.from('inventario').update({ cantidad: nuevo }).eq('id', materialId);
+            if (errFinal) throw errFinal;
+            return nuevo;
+        }
+        let q = supabase.from('inventario').update({ cantidad: nuevo }).eq('id', materialId);
+        q = fila?.cantidad == null ? q.is('cantidad', null) : q.eq('cantidad', fila.cantidad);
+        const { data: hecho, error: errUpd } = await q.select('id');
+        if (errUpd) throw errUpd;
+        if (hecho && hecho.length) return nuevo;
+    }
+};
+
 const ProductProductionRow = ({ product, index, order, user, onProductUpdate, conMedidas = false, mayorista = false, catalogo = null, onEditarCatalogo = null }) => {
     const { toast } = useToast();
+    // Otra computadora (o un segundo clic) ya cambió este producto: se muestra como está y no se toca el inventario.
+    const avisarCambio = (motivo) => toast({
+        title: 'Este producto ya cambió',
+        description: motivo === 'estado'
+            ? 'Ya había cambiado de estado (por ejemplo, ya estaba finalizado). Se muestra como está ahora y NO se movió el inventario.'
+            : 'Los productos de la orden cambiaron. Se muestra como está ahora; vuelve a intentarlo.',
+        variant: 'destructive',
+    });
     const isProduction = user?.role === 'Producción' || user?.role === 'Administrador';
     // 🔧 NUEVO: Producción puede revertir sus propios productos finalizados mientras la orden siga
     // en 'PRODUCCION' — antes necesitaban esperar a que el Admin lo hiciera, y Producción reportó
@@ -244,7 +280,8 @@ const ProductProductionRow = ({ product, index, order, user, onProductUpdate, co
         const ejecutar = async () => {
             setGuardandoBorrador(true);
             try {
-                await onProductUpdate(index, { ...product, materiales_borrador: materiales, sin_materiales_borrador: sinMateriales });
+                const r = await onProductUpdate(index, { materiales_borrador: materiales, sin_materiales_borrador: sinMateriales }, { estadoEsperado: 'EN_PROCESO', descripcion: product.descripcion });
+                if (!r.ok && r.motivo !== 'error') avisarCambio(r.motivo);
             } finally {
                 setGuardandoBorrador(false);
             }
@@ -287,8 +324,8 @@ const ProductProductionRow = ({ product, index, order, user, onProductUpdate, co
 
     const handleStart = async () => {
         setLoading(true);
-        const updated = { ...product, estado_prod: 'EN_PROCESO' };
-        await onProductUpdate(index, updated);
+        const r = await onProductUpdate(index, { estado_prod: 'EN_PROCESO' }, { estadoEsperado: status, descripcion: product.descripcion });
+        if (!r.ok && r.motivo !== 'error') avisarCambio(r.motivo);
         setLoading(false);
     };
 
@@ -298,39 +335,33 @@ const ProductProductionRow = ({ product, index, order, user, onProductUpdate, co
 
         setLoading(true);
         try {
-            if (!product.sin_materiales && product.materiales && product.materiales.length > 0) {
-                for (const mat of product.materiales) {
+            // Primero se cambia el producto (solo si sigue FINALIZADO en la base) y después se devuelve el stock:
+            // así dos clics o dos computadoras no devuelven el material dos veces.
+            const r = await onProductUpdate(index, { estado_prod: 'EN_PROCESO' }, { estadoEsperado: 'FINALIZADO', descripcion: product.descripcion });
+            if (!r.ok) { if (r.motivo !== 'error') avisarCambio(r.motivo); return; }
+
+            const enBase = r.anterior || product;
+            const orderRef = String(order.orderNumber || order.order_number || order.id).padStart(7, '0');
+            if (!enBase.sin_materiales && Array.isArray(enBase.materiales)) {
+                for (const mat of enBase.materiales) {
                     const qtyToRestore = Number(mat.cant_usada);
-                    if (qtyToRestore > 0) {
-                        const { data: currentItem, error: fetchErr } = await supabase.from('inventario').select('cantidad, nombre').eq('id', mat.id).single();
-                        if (fetchErr) throw fetchErr;
-                        
-                        const stockActual = Number(currentItem?.cantidad || 0);
-                        const newQty = stockActual + qtyToRestore;
-                        
-                        const { error: updateErr } = await supabase.from('inventario').update({ cantidad: newQty }).eq('id', mat.id);
-                        if (updateErr) throw updateErr;
-                        
-                        const orderRef = String(order.orderNumber || order.order_number || order.id).padStart(7, '0');
-                        await supabase.from('historial_inventario').insert([{
-                            material_id: mat.id,
-                            material_nombre: mat.nombre,
-                            cantidad_cambio: qtyToRestore,
-                            cantidad_resultante: newQty,
-                            tipo: 'INGRESO',
-                            motivo: `Reversión de Producción - Orden #${orderRef}`,
-                            usuario: user?.name || 'Administrador'
-                        }]);
-                    }
+                    if (!(qtyToRestore > 0)) continue;
+                    const newQty = await moverStock(mat.id, qtyToRestore);
+                    await supabase.from('historial_inventario').insert([{
+                        material_id: mat.id,
+                        material_nombre: mat.nombre,
+                        cantidad_cambio: qtyToRestore,
+                        cantidad_resultante: newQty,
+                        tipo: 'INGRESO',
+                        motivo: `Reversión de Producción - Orden #${orderRef}`,
+                        usuario: user?.name || 'Administrador'
+                    }]);
                 }
             }
-
-            const updated = { ...product, estado_prod: 'EN_PROCESO' };
-            await onProductUpdate(index, updated);
             toast({ title: "Producto Revertido", description: "El producto ha vuelto a En Proceso y el inventario ha sido restaurado." });
         } catch (error) {
             console.error(error);
-            toast({ title: "Error", description: "Hubo un problema al revertir el inventario.", variant: "destructive" });
+            toast({ title: "Error", description: "El producto volvió a En Proceso, pero hubo un problema al devolver el inventario. Revisa el historial del material.", variant: "destructive" });
         } finally {
             setLoading(false);
         }
@@ -352,64 +383,64 @@ const ProductProductionRow = ({ product, index, order, user, onProductUpdate, co
         }
 
         setLoading(true);
-        
-        try {
-            if (!sinMat && usedMaterials.length > 0) {
-                const stockUpdates = [];
-                for (const mat of usedMaterials) {
-                    const qtyToDeduct = Number(mat.cant_usada);
-                    if (qtyToDeduct > 0) {
-                        const { data: currentItem, error: fetchErr } = await supabase.from('inventario').select('cantidad, nombre').eq('id', mat.id).single();
-                        if (fetchErr) throw fetchErr;
-                        
-                        const stockActual = Number(currentItem?.cantidad || 0);
-                        
-                        if (stockActual < qtyToDeduct) {
-                            toast({ 
-                                title: "Stock Insuficiente", 
-                                description: `No hay suficiente "${mat.nombre}". Disponible: ${stockActual}, Requerido: ${qtyToDeduct}.`, 
-                                variant: "destructive" 
-                            });
-                            setLoading(false);
-                            return; 
-                        }
-                        
-                        stockUpdates.push({ 
-                            id: mat.id, 
-                            nombre: mat.nombre, 
-                            newQty: stockActual - qtyToDeduct, 
-                            qtyDeducted: qtyToDeduct 
-                        });
-                    }
-                }
+        const orderRef = String(order.orderNumber || order.order_number || order.id).padStart(7, '0');
+        const aDescontar = sinMat ? [] : usedMaterials.filter(m => Number(m.cant_usada) > 0);
+        const descontados = [];
+        let finalizado = false;
 
-                for (const update of stockUpdates) {
-                    const { error: updateErr } = await supabase.from('inventario').update({ cantidad: update.newQty }).eq('id', update.id);
-                    if (updateErr) throw updateErr;
-                    
-                    const orderRef = String(order.orderNumber || order.order_number || order.id).padStart(7, '0');
-                    const { error: histErr } = await supabase.from('historial_inventario').insert([{
-                        material_id: update.id,
-                        material_nombre: update.nombre,
-                        cantidad_cambio: -update.qtyDeducted,
-                        cantidad_resultante: update.newQty,
-                        tipo: 'EGRESO',
-                        motivo: `Consumo en Producción - Orden #${orderRef}`,
-                        usuario: user?.name || 'Sistema'
-                    }]);
-                    
-                    if (histErr) {
-                        console.error("Error guardando historial (pero se descontó el stock correctamente):", histErr);
-                    }
+        try {
+            for (const mat of aDescontar) {
+                const { data: fila, error: fetchErr } = await supabase.from('inventario').select('cantidad').eq('id', mat.id).single();
+                if (fetchErr) throw fetchErr;
+                const stockActual = Number(fila?.cantidad || 0);
+                if (stockActual < Number(mat.cant_usada)) {
+                    toast({
+                        title: "Stock Insuficiente",
+                        description: `No hay suficiente "${mat.nombre}". Disponible: ${stockActual}, Requerido: ${Number(mat.cant_usada)}.`,
+                        variant: "destructive"
+                    });
+                    return;
                 }
             }
 
-            const updated = { ...product, estado_prod: 'FINALIZADO', materiales: sinMat ? [] : usedMaterials, sin_materiales: sinMat, materiales_borrador: undefined, sin_materiales_borrador: undefined };
-            await onProductUpdate(index, updated);
+            // Primero se marca FINALIZADO (solo si en la base sigue En Proceso) y recién ahí se descuenta: si el producto
+            // ya estaba finalizado (otro clic, otra computadora o la pantalla sin actualizar), no se descuenta de nuevo.
+            const r = await onProductUpdate(index, { estado_prod: 'FINALIZADO', materiales: sinMat ? [] : usedMaterials, sin_materiales: sinMat, materiales_borrador: undefined, sin_materiales_borrador: undefined }, { estadoEsperado: 'EN_PROCESO', descripcion: product.descripcion });
+            if (!r.ok) { if (r.motivo !== 'error') avisarCambio(r.motivo); return; }
+            finalizado = true;
+
+            for (const mat of aDescontar) {
+                const qty = Number(mat.cant_usada);
+                const newQty = await moverStock(mat.id, -qty);
+                descontados.push({ mat, qty });
+                const { error: histErr } = await supabase.from('historial_inventario').insert([{
+                    material_id: mat.id,
+                    material_nombre: mat.nombre,
+                    cantidad_cambio: -qty,
+                    cantidad_resultante: newQty,
+                    tipo: 'EGRESO',
+                    motivo: `Consumo en Producción - Orden #${orderRef}`,
+                    usuario: user?.name || 'Sistema'
+                }]);
+                if (histErr) console.error("Error guardando historial (pero se descontó el stock correctamente):", histErr);
+            }
             toast({ title: "Producto Finalizado", description: sinMat ? "Se ha registrado la producción." : "Se ha registrado la producción y descontado el inventario." });
         } catch (error) {
             console.error(error);
-            toast({ title: "Error de Guardado", description: error.message || "Ocurrió un problema al finalizar el producto.", variant: "destructive" });
+            if (finalizado) {
+                // Falló a mitad del descuento: se devuelve lo descontado y el producto vuelve a En Proceso con sus materiales.
+                try {
+                    for (const d of descontados) {
+                        const q = await moverStock(d.mat.id, d.qty);
+                        await supabase.from('historial_inventario').insert([{
+                            material_id: d.mat.id, material_nombre: d.mat.nombre, cantidad_cambio: d.qty, cantidad_resultante: q,
+                            tipo: 'INGRESO', motivo: `Reversión de Producción - Orden #${orderRef}`, usuario: user?.name || 'Sistema'
+                        }]);
+                    }
+                    await onProductUpdate(index, { estado_prod: 'EN_PROCESO', materiales_borrador: usedMaterials, sin_materiales_borrador: sinMat }, { estadoEsperado: 'FINALIZADO', descripcion: product.descripcion });
+                } catch (e2) { console.error(e2); }
+            }
+            toast({ title: "Error de Guardado", description: `No se finalizó el producto: ${error.message || 'problema de conexión'}. Intenta de nuevo.`, variant: "destructive" });
         } finally {
             setLoading(false);
         }
@@ -636,6 +667,10 @@ const OrderDetailsModal = ({ order, user, staffUsers = [], clients = [], orders 
   // de la orden anterior, se usan los de la orden actual. Y cada fila lleva la orden en su key, así se arma de cero.
   const [localProductsOrderId, setLocalProductsOrderId] = useState(null);
   const productosOrden = (order && localProductsOrderId === order.id) ? localProducts : (order?.productos || []);
+  // Sube cuando los productos se vuelven a leer de la base: las filas se arman de nuevo con lo que hay ahora.
+  const [versionFilas, setVersionFilas] = useState(0);
+  const ordenAbiertaRef = useRef(null);
+  ordenAbiertaRef.current = order?.id ?? null;
   const hayMedidas = productosOrden.some(p => p?.es_por_metro);
   const clienteMayorista = !!(clients || []).find(c => String(c.id) === String(order?.cliente_id))?.es_mayorista;
   const [localVendedor, setLocalVendedor] = useState('');
@@ -696,6 +731,7 @@ const OrderDetailsModal = ({ order, user, staffUsers = [], clients = [], orders 
   };
 
   useEffect(() => {
+    let vigente = true;
     if (order) {
       setLocalProducts(order.productos || []);
       setLocalProductsOrderId(order.id);
@@ -707,9 +743,14 @@ const OrderDetailsModal = ({ order, user, staffUsers = [], clients = [], orders 
       const fetchImages = async () => {
           setLoadingImages(true);
           try {
-              const { data } = await supabase.from('ordenes').select('imagenes').eq('id', order.id).single();
+              // Los productos también se leen de la base al abrir: la lista general puede estar unos segundos atrasada.
+              const { data } = await supabase.from('ordenes').select('imagenes, productos').eq('id', order.id).single();
               if (data && Array.isArray(data.imagenes) && data.imagenes.length > 0) setLocalImages(data.imagenes);
               else setLocalImages([]);
+              if (vigente && Array.isArray(data?.productos) && JSON.stringify(data.productos) !== JSON.stringify(order.productos || [])) {
+                  setLocalProducts(data.productos);
+                  setVersionFilas(v => v + 1);
+              }
           } catch (err) { setLocalImages([]); } 
           finally { setLoadingImages(false); }
       };
@@ -743,7 +784,7 @@ const OrderDetailsModal = ({ order, user, staffUsers = [], clients = [], orders 
       fetchComprobantes();
     }
     
-    return () => { document.body.style.overflow = 'unset'; };
+    return () => { vigente = false; document.body.style.overflow = 'unset'; };
   }, [order, showFinancials]);
 
   const validSellers = useMemo(() => removeDuplicateUsers(getValidSellers(staffUsers)), [staffUsers]);
@@ -812,7 +853,16 @@ const OrderDetailsModal = ({ order, user, staffUsers = [], clients = [], orders 
       if (!valor) return;
       setGuardandoFactura(true);
       try {
-          const { error } = await supabase.from('ordenes').update({ financials: { ...parsedFinancials, nroFactura: valor } }).eq('id', order.id);
+          const { data: actual, error: errorActual } = await supabase.from('ordenes').select('financials').eq('id', order.id).single();
+          if (errorActual) throw errorActual;
+          const finActual = (typeof actual?.financials === 'string' ? JSON.parse(actual.financials) : actual?.financials) || parsedFinancials;
+          if (finActual.facturaElectronica?.id) {
+              const numero = finActual.facturaElectronica.numero || finActual.nroFactura;
+              setFacturaGuardada({ id: order.id, valor: numero });
+              toast({ title: "La orden ya tiene factura electrónica", description: `Factura ${numero}, autorizada por el SRI. No se cambió.` });
+              return;
+          }
+          const { error } = await supabase.from('ordenes').update({ financials: { ...finActual, nroFactura: valor } }).eq('id', order.id);
           if (error) throw error;
           setFacturaGuardada({ id: order.id, valor });
           toast({ title: "Nº de factura guardado", description: `Factura ${valor}. Ya puedes continuar.` });
@@ -875,16 +925,49 @@ const OrderDetailsModal = ({ order, user, staffUsers = [], clients = [], orders 
     }
   };
 
-  const handleProductUpdateLocal = async (idx, updatedProduct) => {
-      const newProducts = [...productosOrden];
-      newProducts[idx] = updatedProduct;
-      setLocalProducts(newProducts);
+  // Guarda el cambio de UN producto sobre la lista que hay ahora en la base (no pisa lo que otra computadora cambió
+  // en los demás). Con `estadoEsperado`, solo guarda si el producto sigue en ese estado: la base lo comprueba en el
+  // mismo momento de guardar. Devuelve { ok, motivo, anterior }.
+  const handleProductUpdateLocal = async (idx, cambios, { estadoEsperado = null, descripcion } = {}) => {
+      const ordenId = order.id;
+      const mostrarDeLaBase = (lista) => {
+          if (ordenAbiertaRef.current !== ordenId) return;
+          setLocalProducts(lista);
+          setVersionFilas(v => v + 1);
+      };
       try {
-          const { error } = await supabase.from('ordenes').update({ productos: newProducts }).eq('id', order.id);
-          if (error) throw error;
+          const frescos = await leerProductosOrden(ordenId);
+          const anterior = frescos[idx];
+          if (!anterior || (descripcion !== undefined && !mismaDescripcion(anterior.descripcion, descripcion))) {
+              mostrarDeLaBase(frescos);
+              return { ok: false, motivo: 'cambio' };
+          }
+          if (estadoEsperado && (anterior.estado_prod || 'PENDIENTE') !== estadoEsperado) {
+              mostrarDeLaBase(frescos);
+              return { ok: false, motivo: 'estado' };
+          }
+          const nuevos = [...frescos];
+          nuevos[idx] = { ...anterior, ...cambios };
+          const guardar = () => supabase.from('ordenes').update({ productos: nuevos }).eq('id', ordenId);
+          let resp;
+          if (estadoEsperado) {
+              const ruta = `productos->${idx}->>estado_prod`;
+              resp = await (anterior.estado_prod ? guardar().eq(ruta, anterior.estado_prod) : guardar().is(ruta, null)).select('id');
+              if (resp.error) resp = await guardar().select('id');
+          } else {
+              resp = await guardar().select('id');
+          }
+          if (resp.error) throw resp.error;
+          if (!resp.data || resp.data.length === 0) {
+              mostrarDeLaBase(await leerProductosOrden(ordenId));
+              return { ok: false, motivo: 'estado' };
+          }
+          if (ordenAbiertaRef.current === ordenId) setLocalProducts(nuevos);
+          return { ok: true, anterior };
       } catch (err) {
-          toast({ title: "Error", description: "No se guardó el estado de producción.", variant: "destructive" });
-          setLocalProducts(order.productos || []); 
+          console.error(err);
+          toast({ title: "Error", description: "No se guardó el estado de producción. Revisa la conexión e intenta de nuevo.", variant: "destructive" });
+          return { ok: false, motivo: 'error' };
       }
   };
 
@@ -1280,7 +1363,7 @@ const OrderDetailsModal = ({ order, user, staffUsers = [], clients = [], orders 
                             </thead>
                             <tbody className="divide-y divide-slate-200 bg-white">
                                 {productosOrden.map((prod, idx) => (
-                                    <ProductProductionRow key={`${order.id}-${idx}`} product={prod} index={idx} order={order} user={user} onProductUpdate={handleProductUpdateLocal} conMedidas={hayMedidas} mayorista={clienteMayorista}
+                                    <ProductProductionRow key={`${order.id}-${versionFilas}-${idx}`} product={prod} index={idx} order={order} user={user} onProductUpdate={handleProductUpdateLocal} conMedidas={hayMedidas} mayorista={clienteMayorista}
                                         catalogo={catalogoDeLinea(prod)} onEditarCatalogo={puedeEditarProductos ? setProductoCatalogoEditando : null} />
                                 ))}
                                 {(!productosOrden || productosOrden.length === 0) && (<tr><td colSpan={(showFinancials ? 6 : 4) + (hayMedidas ? (showFinancials ? 2 : 1) : 0)} className="px-4 py-8 text-center text-slate-400 italic">No hay productos registrados</td></tr>)}
