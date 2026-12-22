@@ -10,6 +10,7 @@ import ProductoCatalogoModal, { puedeEditarCatalogo } from './ProductoCatalogoMo
 import { useModulo } from '@/utils/empresa';
 import { formatoPrecio } from '@/utils/preciosProducto';
 import { buscarEnCatalogo } from '@/utils/buscarCatalogo';
+import { componentesDelCatalogo, resumenComponentes, variantesDelCatalogo } from '@/utils/inventarioOrden';
 
 const CatalogPanel = ({ user }) => {
   const { toast } = useToast();
@@ -428,13 +429,19 @@ const CatalogPanel = ({ user }) => {
                                             <div className="font-bold text-slate-800 uppercase">{item.nombre}</div>
                                             {item.es_por_metro && <span className="text-[9px] font-bold text-purple-700 bg-purple-100 border border-purple-200 px-1.5 py-0.5 rounded mt-1 mr-1 inline-block uppercase">SE COBRA POR METRO</span>}
                                             {conInventario && (() => {
-                                                const componentes = (item.componentes_inventario || []).filter(c => c && c.id);
-                                                return componentes.length > 0 ? (
-                                                    <span className="text-[9px] font-bold text-emerald-700 bg-emerald-50 border border-emerald-200 px-1.5 py-0.5 rounded mt-1 inline-flex items-center gap-1 uppercase" title={componentes.map(c => `${c.cantidad} × ${c.nombre}${c.activo ? ' (activo)' : ''}`).join(' · ')}>
-                                                        <Package className="h-3 w-3" /> {componentes.length} componente{componentes.length > 1 ? 's' : ''}
-                                                    </span>
-                                                ) : (
-                                                    <span className="text-[9px] font-bold text-slate-500 bg-slate-100 border border-slate-200 px-1.5 py-0.5 rounded mt-1 inline-block uppercase">Sin inventario</span>
+                                                const componentes = componentesDelCatalogo(item);
+                                                const variantes = variantesDelCatalogo(item);
+                                                return (
+                                                    <>
+                                                        <span className={`text-[9px] font-bold border px-1.5 py-0.5 rounded mt-1 mr-1 inline-flex items-center gap-1 uppercase ${componentes.length ? 'text-emerald-700 bg-emerald-50 border-emerald-200' : 'text-slate-500 bg-slate-100 border-slate-200'}`} title={componentes.map(c => `${c.cantidad} × ${c.nombre}${c.activo ? ' (activo)' : ''}`).join(' · ') || undefined}>
+                                                            {componentes.length > 0 && <Package className="h-3 w-3" />} {resumenComponentes(item)}
+                                                        </span>
+                                                        {variantes.length > 0 && (
+                                                            <span className="text-[9px] font-bold text-purple-700 bg-purple-100 border border-purple-200 px-1.5 py-0.5 rounded mt-1 inline-block uppercase">
+                                                                Variantes: {variantes.map(v => v.nombre).join(' · ')}
+                                                            </span>
+                                                        )}
+                                                    </>
                                                 );
                                             })()}
                                             <div className="mt-1 space-y-1">

@@ -1,14 +1,17 @@
 import React, { useState, useMemo, useEffect } from 'react'
 import { monedaActual } from '@/utils/empresa'; // 🔧 moneda de Configuración de la Empresa
 import { supabase } from '../supabaseClient'
-import { Search, Plus, FileDown, Printer, Pencil, Trash2, Eye, User, FileText, Phone, ShoppingCart, DollarSign, Wallet, ShieldAlert, History, X, Edit2, ArrowUpDown } from 'lucide-react'
+import { Search, Plus, FileDown, Printer, Pencil, Trash2, Merge, Eye, User, FileText, Phone, ShoppingCart, DollarSign, Wallet, ShieldAlert, History, X, Edit2, ArrowUpDown } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/Text'
 import { useToast } from '@/components/ui/use-toast'
 import { cn } from '@/lib/utils'
 import ClientExpedienteModal from './ClientExpedienteModal'
+import FusionarClientesModal from './FusionarClientesModal'
+import { contarOrdenesPorCliente, esConsumidorFinal, ordenEsDeCliente } from '@/utils/clientes'
 
-const ClientsPanel = ({ clients = [], orders = [], user, onCreateNew, onEditClient, onViewOrder, initialExpedienteClientId, onExpedienteOpened }) => {
+const ClientsPanel = ({ clients = [], orders = [], user, onCreateNew, onEditClient, onViewOrder, initialExpedienteClientId, onExpedienteOpened, onClientsChanged }) => {
+  const [clienteAFusionar, setClienteAFusionar] = useState(null)
   const [searchTerm, setSearchTerm] = useState("")  
   
   // Estados para el Expediente del Cliente
@@ -26,17 +29,9 @@ const ClientsPanel = ({ clients = [], orders = [], user, onCreateNew, onEditClie
   const canViewOrderDetails = user?.role === 'Administrador' || user?.role === 'Contabilidad';
 
   // 🔥 FILTRADO Y CÁLCULO DE ÓRDENES POR CLIENTE 🔥
+  const ordenesPorCliente = useMemo(() => contarOrdenesPorCliente(clients, orders), [clients, orders]);
   const clientesFiltrados = useMemo(() => {
-      // 1. Primero, calculamos las órdenes de cada cliente
-      const clientsWithCounts = clients.map(cliente => {
-          const count = orders.filter(o => {
-              const matchIdentificacion = cliente.empresa && (o.ruc === cliente.empresa || o.cedula === cliente.empresa || o.cliente_identificacion === cliente.empresa);
-              const matchNombre = (o.cliente || o.cliente_nombre)?.toLowerCase() === cliente.nombre?.toLowerCase();
-              return matchIdentificacion || matchNombre;
-          }).length;
-          
-          return { ...cliente, orderCount: count };
-      });
+      const clientsWithCounts = clients.map(cliente => ({ ...cliente, orderCount: ordenesPorCliente[cliente.id] || 0 }));
 
       // 2. Luego, aplicamos la búsqueda por texto
       return clientsWithCounts.filter(cliente => {
@@ -48,7 +43,7 @@ const ClientsPanel = ({ clients = [], orders = [], user, onCreateNew, onEditClie
               cliente.telefono?.toLowerCase().includes(texto)
           );
       });
-  }, [clients, orders, searchTerm]);
+  }, [clients, ordenesPorCliente, searchTerm]);
 
   // 🔥 LÓGICA DE ORDENAMIENTO 🔥
   const requestSort = (key) => {
@@ -89,11 +84,7 @@ const ClientsPanel = ({ clients = [], orders = [], user, onCreateNew, onEditClie
       setLoadingExpediente(true);
       
       setTimeout(() => {
-          const ordenadas = orders.filter(o => {
-              const matchIdentificacion = cliente.empresa && (o.ruc === cliente.empresa || o.cedula === cliente.empresa || o.cliente_identificacion === cliente.empresa);
-              const matchNombre = (o.cliente || o.cliente_nombre)?.toLowerCase() === cliente.nombre?.toLowerCase();
-              return matchIdentificacion || matchNombre;
-          }).sort((a, b) => new Date(b.created_at || b.createdAt) - new Date(a.created_at || a.createdAt));
+          const ordenadas = orders.filter(o => ordenEsDeCliente(o, cliente)).sort((a, b) => new Date(b.created_at || b.createdAt) - new Date(a.created_at || a.createdAt));
           
           setOrdenesCliente(ordenadas);
           setLoadingExpediente(false);
@@ -111,12 +102,18 @@ const ClientsPanel = ({ clients = [], orders = [], user, onCreateNew, onEditClie
   }, [initialExpedienteClientId, clients]);
 
   const handleBorrar = async (id, nombre) => {
+    const ordenesDelCliente = ordenesPorCliente[id] || 0;
+    if (ordenesDelCliente > 0) {
+      toast({ variant: "destructive", title: "Este cliente tiene órdenes", description: `"${nombre}" tiene ${ordenesDelCliente} orden(es) y no se puede eliminar. Si está repetido, usa "Unir con otra ficha": conserva el historial y el crédito.` })
+      return
+    }
     if (!window.confirm(`¿Estás seguro que deseas eliminar al cliente "${nombre}"?`)) return
 
     try {
       const { error } = await supabase.from('clientes').delete().eq('id', id)
       if (error) throw error
-      toast({ title: "🗑️ Cliente eliminado", description: "El cliente ha sido borrado exitosamente. Desaparecerá en breves segundos." })
+      toast({ title: "🗑️ Cliente eliminado", description: "El cliente ha sido borrado exitosamente." })
+      if (onClientsChanged) onClientsChanged()
     } catch (error) {
       toast({ variant: "destructive", title: "Error al eliminar", description: error.message })
     }
@@ -281,7 +278,13 @@ const ClientsPanel = ({ clients = [], orders = [], user, onCreateNew, onEditClie
                           </Button>
                         )}
 
-                        {canDelete && (
+                        {user?.role === 'Administrador' && (
+                            <Button variant="ghost" size="icon" className="h-8 w-8 text-amber-600 hover:bg-amber-50" onClick={() => setClienteAFusionar(cliente)} title="Unir con otra ficha (duplicado)">
+                              <Merge size={16} />
+                            </Button>
+                        )}
+
+                        {canDelete && !esConsumidorFinal(cliente) && (
                             <Button variant="ghost" size="icon" className="h-8 w-8 text-red-600 hover:bg-red-50" onClick={() => handleBorrar(cliente.id, cliente.nombre)} title="Eliminar">
                               <Trash2 size={16} />
                             </Button>
@@ -302,6 +305,16 @@ const ClientsPanel = ({ clients = [], orders = [], user, onCreateNew, onEditClie
       {/* ========================================================= */}
       {/* 🔥 MODAL EXPEDIENTE DEL CLIENTE (HISTORIAL Y CRÉDITO) 🔥 */}
       {/* ========================================================= */}
+      {clienteAFusionar && (
+          <FusionarClientesModal
+              cliente={clienteAFusionar}
+              clients={clients}
+              cuenta={ordenesPorCliente}
+              onClose={() => setClienteAFusionar(null)}
+              onListo={() => { setClienteAFusionar(null); if (onClientsChanged) onClientsChanged(); }}
+          />
+      )}
+
       {clienteExpediente && (
           <ClientExpedienteModal
               cliente={clienteExpediente}

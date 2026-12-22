@@ -4,6 +4,7 @@ import { X, Printer, CheckCircle2, FileText } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import DiferenciaPrecio from './DiferenciaPrecio';
 import MedidaProducto from './MedidaProducto';
+import { EtiquetaVariante } from './VarianteProducto';
 import { medidaDelProducto, quitarMedidaDelTexto, referenciaCatalogo } from '@/utils/preciosProducto';
 
 // --- 🔥 FUNCIÓN ESTRICTA PARA LIMPIAR NOTAS DEL PDF 🔥 ---
@@ -169,6 +170,7 @@ const ProformaDetailsModal = ({
                                           <td className="px-4 py-2 font-medium uppercase whitespace-pre-wrap">
                                               <div className="font-bold">{nombre}</div>
                                               {detalle && <div className="font-normal normal-case text-xs text-slate-500 mt-0.5">{detalle}</div>}
+                                              <EtiquetaVariante producto={prod} />
                                           </td>
                                           {hayMedidas && <td className="px-4 py-2 text-center whitespace-nowrap">{medida && <MedidaProducto producto={prod} />}</td>}
                                           {hayMedidas && (
@@ -344,6 +346,7 @@ const ProformaDetailsModal = ({
                                                 <>
                                                     <div className="font-bold">{nombre}</div>
                                                     {detalle && <div className="font-normal normal-case text-[10px] text-gray-500 mt-0.5">{detalle}</div>}
+                                                    {prod.variante && <div className="font-bold text-[10px] mt-0.5">VARIANTE: {prod.variante}</div>}
                                                 </>
                                             );
                                         })()}

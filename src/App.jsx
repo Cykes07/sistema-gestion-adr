@@ -24,6 +24,7 @@ import OrderDetailsModal from '@/components/OrderDetailsModal';
 import WorkAreaList from '@/components/WorkAreaList';
 import WorkAreaCalendar from '@/components/WorkAreaCalendar';
 import { esVentaCorta, descontarVentaCorta } from '@/utils/inventarioOrden';
+import { clienteDeCotizacion, esConsumidorFinal, tituloConPersona } from '@/utils/clientes';
 import ClientsPanel from '@/components/ClientsPanel';
 import ClientForm from '@/components/ClientForm';
 import ProformasPanel from '@/components/ProformasPanel';
@@ -250,15 +251,17 @@ function App() {
   const recargarDespuesRef = useRef(false);
   const ultimaCargaRef = useRef(0);
   const mapaClientesRef = useRef(new Map());
+  const ordersRef = useRef([]);
+  ordersRef.current = orders;
 
   const normalizeText = (text) => {
     if (!text) return "";
     return String(text).toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "").trim();
   };
 
-  // RUC, cédula y teléfono de la ficha del cliente (se busca por nombre, sin tildes ni mayúsculas).
+  // RUC, cédula y teléfono de la ficha del cliente (la enlazada; si no, por nombre, sin tildes ni mayúsculas).
   const enriquecerOrden = (orden) => {
-    const clienteEncontrado = mapaClientesRef.current.get(normalizeText(orden.cliente || orden.cliente_nombre));
+    const clienteEncontrado = (orden.cliente_id != null && mapaClientesRef.current.get(`id:${orden.cliente_id}`)) || mapaClientesRef.current.get(normalizeText(orden.cliente || orden.cliente_nombre));
     const rucEncontrado = clienteEncontrado ? (clienteEncontrado.empresa || clienteEncontrado.ruc || clienteEncontrado.cedula || clienteEncontrado.identificacion || '') : '';
     return { ...orden, ruc: String(rucEncontrado), cedula: String(rucEncontrado), telefono: clienteEncontrado ? (clienteEncontrado.telefono || '') : '' };
   };
@@ -300,6 +303,7 @@ function App() {
         for (const c of clientesData) {
           const clave = normalizeText(c.nombre || c.full_name);
           if (!mapaClientes.has(clave)) mapaClientes.set(clave, c);
+          mapaClientes.set(`id:${c.id}`, c);
         }
         mapaClientesRef.current = mapaClientes;
         setOrders(ordenesData.map(enriquecerOrden));
@@ -458,7 +462,8 @@ function App() {
         if (eventType === 'UPDATE') {
             const numOrden = newRecord.order_number || newRecord.id;
             const isMineNow = isUserInList(newRecord?.vendedor_ids, newRecord?.vendedor, user);
-            const wasMine = isUserInList(oldRecord?.vendedor_ids, oldRecord?.vendedor, user);
+            const anterior = ordersRef.current.find(o => o.id === newRecord.id) || oldRecord;
+            const wasMine = isUserInList(anterior?.vendedor_ids, anterior?.vendedor, user);
 
             if (isMineNow && !wasMine) {
                 const notif = {
@@ -474,7 +479,9 @@ function App() {
                 toast({ title: notif.title, description: notif.message, className: "bg-blue-100 border-blue-500 text-blue-900" });
             }
 
-            if (newRecord.status !== oldRecord.status) {
+            // El aviso en vivo puede no traer el estado anterior: se compara con el que ya se tenía en pantalla.
+            const estadoAnterior = ordersRef.current.find(o => o.id === newRecord.id)?.status ?? oldRecord.status;
+            if (newRecord.status && estadoAnterior && newRecord.status !== estadoAnterior) {
                 let relevant = false;
                 if (isUserInList(newRecord?.vendedor_ids, newRecord?.vendedor, user)) relevant = true;
                 if (user.role === 'Producción' && newRecord.status === 'PRODUCCION') relevant = true;
@@ -593,23 +600,23 @@ function App() {
       // 🔧 FIX: la cotización no guarda el id del cliente, así que la orden nacía sin
       // `cliente_id` y no veía el crédito ni la ficha del cliente. Lo buscamos por
       // RUC (clientes.empresa) y, si no, por nombre exacto SOLO si es único.
-      const normTxt = (s) => String(s || '').toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/\s+/g, ' ').trim();
-      const rucProforma = String(proforma.cliente_identificacion || '').trim();
-      let clienteEncontrado = rucProforma ? (clients || []).find(c => String(c.empresa || '').trim() === rucProforma) : null;
-      if (!clienteEncontrado) {
-          const porNombre = (clients || []).filter(c => normTxt(c.nombre) === normTxt(proforma.cliente_nombre));
-          if (porNombre.length === 1) clienteEncontrado = porNombre[0];
-      }
+      const clienteEncontrado = clienteDeCotizacion(clients, proforma.cliente_nombre, proforma.cliente_identificacion);
+      const tituloProforma = proforma.titulo || proforma.tipo_trabajo || '';
+      const aConsumidorFinal = !!clienteEncontrado && esConsumidorFinal(clienteEncontrado);
+      const nombreCliente = aConsumidorFinal ? clienteEncontrado.nombre : proforma.cliente_nombre;
 
       const prefilledOrderData = {
           cliente_id: clienteEncontrado ? clienteEncontrado.id : null,
-          cliente_nombre: proforma.cliente_nombre, cliente: proforma.cliente_nombre, ruc: proforma.cliente_identificacion,
-          productos: (proforma.items || []).map(item => ({ cantidad: item.cantidad, descripcion: item.descripcion, observaciones: item.observaciones, precio: item.precioUnitario, total: item.total, componentes: item.componentes || [], ...(item.catalogo_id ? { catalogo_id: item.catalogo_id } : {}) })),
+          cliente_nombre: nombreCliente, cliente: nombreCliente, ruc: aConsumidorFinal ? clienteEncontrado.empresa : proforma.cliente_identificacion,
+          esMayorista: !!clienteEncontrado?.es_mayorista,
+          // La línea pasa completa (medidas, tarifas, variante): una lista de campos a mano perdía los que se agregaban después.
+          productos: (proforma.items || []).map(item => ({ ...item, precio: item.precioUnitario, componentes: item.componentes || [] })),
           financials: { subtotal: proforma.subtotal, iva: proforma.iva, total: proforma.total, ivaPercentage: proforma.iva_percentage || 15, saldo: proforma.total, diasEntrega: proforma.dias_entrega || finData.diasEntrega || 0, descuentoMonto: savedDescuentoMonto },
           descuentoMonto: savedDescuentoMonto,
           dias_entrega: proforma.dias_entrega || finData.diasEntrega || 0,
-          tipoLetrero: proforma.titulo || proforma.tipo_trabajo || '', origenProformaInfo: proforma.proformaNumber || proforma.numero || '', 
-          aplicarIva: proforma.iva > 0, notas: proforma.notas, vendedor: proforma.responsable_nombre || user.name,
+          tipoLetrero: aConsumidorFinal ? tituloConPersona(tituloProforma, proforma.cliente_nombre) : tituloProforma, origenProformaInfo: proforma.proformaNumber || proforma.numero || '', 
+          // La orden es de quien toma la cotización (antes quedaba con el nombre del responsable de la cotización y el id de quien la tomaba).
+          aplicarIva: proforma.iva > 0, notas: proforma.notas, vendedor: user.name, vendedor_ids: user?.id ? [user.id] : [],
           imagenes: proforma.imagenes || [],
       };
       
@@ -774,7 +781,7 @@ function App() {
     if (currentView === 'estadisticas-reporte') return <DailyReport orders={orders} user={user} onViewOrder={(o) => handleViewOrder(o, 'report')} onDataChanged={() => fetchAllData(user)} />;
     if (currentView === 'libro-diario-general') return <GeneralLedgerPanel orders={orders} user={user} />;
     if (currentView === 'mi-perfil') return <MyProfile user={user} />;
-    if (currentView === 'clientes-lista') return ( <ClientsPanel clients={clients} orders={orders} user={user} onCreateNew={() => { setEditingClient(null); setShowClientFormModal(true); }} onEditClient={(client) => { setEditingClient(client); setShowClientFormModal(true); }} onViewOrder={(o) => handleViewOrder(o, 'clientes')} initialExpedienteClientId={pendingExpedienteClientId} onExpedienteOpened={() => setPendingExpedienteClientId(null)} /> );
+    if (currentView === 'clientes-lista') return ( <ClientsPanel clients={clients} orders={orders} user={user} onCreateNew={() => { setEditingClient(null); setShowClientFormModal(true); }} onEditClient={(client) => { setEditingClient(client); setShowClientFormModal(true); }} onViewOrder={(o) => handleViewOrder(o, 'clientes')} initialExpedienteClientId={pendingExpedienteClientId} onExpedienteOpened={() => setPendingExpedienteClientId(null)} onClientsChanged={() => fetchAllData()} /> );
     if (currentView === 'configuracion') return <AnulationConfig />;
     if (currentView === 'configuracion-empresa') return user.role === 'Administrador' ? <ConfiguracionEmpresa /> : null;
     if (currentView === 'vales') return <ValesCajaPanel user={user} orders={orders} />;

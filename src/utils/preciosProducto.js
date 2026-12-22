@@ -30,6 +30,11 @@ export const minimoDeLinea = (item, mayorista = false) => {
 const RE_MEDIDA = /\(\s*\d+(?:\.\d+)?\s*x\s*\d+(?:\.\d+)?\s*cm\s*\)/gi;
 export const quitarMedidaDelTexto = (texto) => String(texto || '').replace(RE_MEDIDA, '').replace(/[ \t]{2,}/g, ' ').trim();
 
+export const medidaDelTexto = (texto) => {
+    const m = String(texto || '').match(/\(\s*(\d+(?:\.\d+)?)\s*x\s*(\d+(?:\.\d+)?)\s*cm\s*\)/i);
+    return m && Number(m[1]) > 0 && Number(m[2]) > 0 ? { ancho: Number(m[1]), alto: Number(m[2]) } : null;
+};
+
 const numeroCorto = (n) => (Number.isInteger(n) ? String(n) : String(Number(n.toFixed(2))));
 
 export const medidaDelProducto = (item) => {

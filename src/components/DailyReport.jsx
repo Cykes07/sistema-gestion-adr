@@ -7,7 +7,7 @@ import { useToast } from '@/components/ui/use-toast';
 import { cn } from '@/lib/utils';
 import { Card, CardContent } from '@/components/ui/card';
 import { isUserInList } from '@/utils/userMatch';
-import { momentoDelDia, momentoDelAbono, horaCorta, ordenarPorMomento, claseMetodo, claseNota, responsableDeAbono } from '@/utils/movimientosDia';
+import { momentoDelDia, horaCorta, ordenarPorMomento, claseMetodo, claseNota, movimientosDeOrdenes } from '@/utils/movimientosDia';
 
 // 🔥 BÚSQUEDA INTELIGENTE DE NOMBRES 🔥
 const normalizeName = (name) => {
@@ -133,46 +133,11 @@ const DailyReport = ({ orders = [], user, onViewOrder, onDataChanged }) => {
       // (que seguía dando timeout incluso ya optimizado), filtramos directamente
       // sobre las órdenes que YA tenemos en memoria (el prop 'orders' que App.jsx
       // ya trae completo, sin límite). Cero consultas nuevas = cero riesgo de timeout.
-      const userOrders = ordersList.filter(o =>
-          o.recibido_por_anticipo_id === userId ||
-          o.recibido_por_saldo_id === userId ||
-          (Array.isArray(o.vendedor_ids) && o.vendedor_ids.includes(userId))
-      ).sort((a, b) => new Date(b.created_at || b.createdAt) - new Date(a.created_at || a.createdAt)).slice(0, 1000);
-
-      let floatingSum = 0; let floatingCount = 0;
-
-      if (userOrders) {
-          userOrders.forEach(o => {
-              const createdDateStr = toLocalDateStr(o.created_at || o.createdAt);
-              const updatedDateStr = toLocalDateStr(o.updated_at || o.updatedAt);
-              const balanceDateStr = o.fecha_pago_saldo ? toLocalDateStr(o.fecha_pago_saldo) : updatedDateStr;
-
-              const isAfterLastReport = createdDateStr > lastReportDateStr;
-              const isBeforeToday = createdDateStr < date;
-              const recibioAnticipo = isUserMatch(o.recibido_por_anticipo, userName, o.recibido_por_anticipo_id, userId)
-                  || (!o.recibido_por_anticipo && !o.recibido_por_anticipo_id && isUserInList(o.vendedor_ids, o.vendedor, { id: userId, name: userName }));
-
-              const formaAnticipo = formatPaymentMethod(o.formaPagoAnticipo || o.forma_pago_anticipo);
-              if (isAfterLastReport && isBeforeToday && recibioAnticipo && formaAnticipo === 'EFECTIVO') {
-                  if (Number(o.anticipo) > 0 && o.status !== 'ANULADA') { floatingSum += Number(o.anticipo); floatingCount++; }
-              }
-
-              const isUpdatedAfterLastReport = balanceDateStr > lastReportDateStr;
-              const isUpdatedBeforeToday = balanceDateStr < date;
-
-              // 🔥 SOLUCIÓN AL DINERO FANTASMA: Quitamos 'VENTAS POR RETIRAR' 🔥
-              const isClosed = o.status === 'FINALIZADA' || o.status === 'ENTREGADO';
-
-              const recibioSaldo = isUserMatch(o.recibido_por_saldo, userName, o.recibido_por_saldo_id, userId)
-                  || (!o.recibido_por_saldo && !o.recibido_por_saldo_id && isUserInList(o.vendedor_ids, o.vendedor, { id: userId, name: userName }));
-              const saldoCobrado = (Number(o.financials?.total) || 0) - (Number(o.anticipo) || 0) - (Number(o.retencion) || 0);
-
-              const formaSaldo = formatPaymentMethod(o.formaPagoSaldo || o.forma_pago_saldo);
-              if (isUpdatedAfterLastReport && isUpdatedBeforeToday && isClosed && saldoCobrado > 0 && recibioSaldo && formaSaldo === 'EFECTIVO') {
-                  floatingSum += saldoCobrado; floatingCount++;
-              }
-          });
-      }
+      // Días entre el último cierre guardado y hoy: el efectivo que entró y salió en esta caja (mismos movimientos del reporte).
+      const flotantes = movimientosDeOrdenes(ordersList)
+          .filter(tx => tx.dia > lastReportDateStr && tx.dia < date && isUserMatch(tx.vendedor, userName, tx.vendedorId, userId) && formatPaymentMethod(tx.metodo) === 'EFECTIVO');
+      const floatingSum = flotantes.reduce((s, tx) => s + (Number(tx.ingreso) || 0) - (Number(tx.egreso) || 0), 0);
+      const floatingCount = flotantes.length;
 
       let floatingValesSum = 0;
       const valesFlotantes = (todosLosValesDB || []).filter(v => {
@@ -309,94 +274,25 @@ const DailyReport = ({ orders = [], user, onViewOrder, onDataChanged }) => {
     return days;
   };
 
+  const movimientosTodos = useMemo(() => movimientosDeOrdenes(orders), [orders]);
+
+  // Mismos movimientos que el Libro Diario General y el Resumen de Cierre Diario (utils/movimientosDia.js), solo los de esta caja.
   const automaticTransactions = useMemo(() => {
-    const txs = [];
-    const relevantOrders = orders.filter(o =>
-        isUserInList(o.vendedor_ids, o.vendedor, { id: targetUserId, name: targetUserName })
-        || isUserMatch(o.recibido_por_anticipo, targetUserName, o.recibido_por_anticipo_id, targetUserId)
-        || isUserMatch(o.recibido_por_saldo, targetUserName, o.recibido_por_saldo_id, targetUserId)
-    );
+    const txs = movimientosTodos
+      .filter(tx => tx.dia === selectedDate && isUserMatch(tx.vendedor, targetUserName, tx.vendedorId, targetUserId))
+      .map(tx => ({
+        id: tx.id, type: tx.tipo, description: tx.cliente, details: tx.order.tipoLetrero || tx.order.tipo_trabajo || '',
+        orderNumber: tx.order.order_number || tx.order.orderNumber || tx.order.id, income: tx.ingreso, expense: tx.egreso,
+        balanceNote: tx.nota, momento: tx.momento, horaAproximada: tx.horaAproximada, isManual: false, isAnulada: tx.tipo === 'ANULACIÓN',
+        originalOrder: tx.order, abonoId: tx.abonoId, abonoIndex: tx.abonoIndex, paymentMethod: tx.metodo,
+      }));
 
-    const clienteDe = (o) => o.cliente || o.cliente_nombre || 'Cliente General';
-    const tituloDe = (o) => o.tipoLetrero || o.tipo_trabajo || '';
-
-    relevantOrders.forEach(o => {
-      const creationDate = toLocalDateStr(o.createdAt || o.created_at);
-      if (creationDate === selectedDate) {
-          const cobroAnticipo = isUserMatch(o.recibido_por_anticipo, targetUserName, o.recibido_por_anticipo_id, targetUserId)
-              || (!o.recibido_por_anticipo && !o.recibido_por_anticipo_id && isUserInList(o.vendedor_ids, o.vendedor, { id: targetUserId, name: targetUserName }));
-          if (cobroAnticipo && Number(o.anticipo) > 0) {
-              const numOrden = o.order_number || o.orderNumber || o.id;
-              txs.push({
-                id: `sale-${o.id}`, type: 'VENTA', description: clienteDe(o), details: tituloDe(o), orderNumber: numOrden, income: Number(o.anticipo), expense: 0, balanceNote: (Number(o.financials?.total) || 0) - Number(o.anticipo) - (Number(o.retencion) || 0) > 0.01 ? 'SALDO PDTE' : 'PAGADO', momento: momentoDelDia(o.createdAt || o.created_at, selectedDate), isManual: false, isAnulada: false, originalOrder: o, paymentMethod: o.formaPagoAnticipo || o.forma_pago_anticipo || 'EFECTIVO' 
-              });
-          }
-      }
-      
-      (o.abonos || []).forEach((abono, abonoIndex) => {
-          const abonoDateStr = toLocalDateStr(abono.fecha);
-          const responsable = responsableDeAbono(o, abono);
-          if (abonoDateStr === selectedDate && isUserMatch(responsable.nombre, targetUserName, responsable.id, targetUserId)) {
-               const numOrden = o.order_number || o.orderNumber || o.id;
-               const monto = Number(abono.monto) || 0;
-               const esDevolucion = monto < 0;
-               txs.push({
-                  id: `abono-${o.id}-${abonoIndex}`, type: esDevolucion ? 'DEVOLUCIÓN' : 'ABONO', description: clienteDe(o), details: tituloDe(o), orderNumber: numOrden, income: esDevolucion ? 0 : monto, expense: esDevolucion ? -monto : 0, balanceNote: esDevolucion ? 'DEVOLUCIÓN' : 'ABONO REGISTRADO', momento: momentoDelAbono(abono), isManual: false, isAnulada: false, originalOrder: o, abonoId: abono.id, abonoIndex, paymentMethod: abono.metodoPago || abono.metodo_pago || abono.forma_pago || abono.formaPago || 'EFECTIVO'
-               });
-          }
-      });
-    });
-
-    relevantOrders.forEach(o => {
-      const updatedDate = toLocalDateStr(o.updatedAt || o.updated_at);
-      const paymentDate = o.fecha_pago_saldo ? toLocalDateStr(o.fecha_pago_saldo) : updatedDate;
-      
-      // 🔥 SOLUCIÓN AL DINERO FANTASMA: Quitamos 'VENTAS POR RETIRAR' 🔥
-      const isRelevantStatus = o.status === 'FINALIZADA' || o.status === 'ENTREGADO';
-      
-      const saldoCobrado = (Number(o.financials?.total) || 0) - (Number(o.anticipo) || 0) - (Number(o.retencion) || 0);
-      const totalAbonado = (o.abonos || []).reduce((acc, a) => acc + Number(a.monto), 0);
-      const saldoFinalReal = saldoCobrado - totalAbonado;
-
-      if (paymentDate === selectedDate && isRelevantStatus) {
-          const cobroSaldo = isUserMatch(o.recibido_por_saldo, targetUserName, o.recibido_por_saldo_id, targetUserId)
-              || (!o.recibido_por_saldo && !o.recibido_por_saldo_id && isUserInList(o.vendedor_ids, o.vendedor, { id: targetUserId, name: targetUserName }));
-          if (cobroSaldo) {
-              const numOrden = o.order_number || o.orderNumber || o.id;
-              const momento = momentoDelDia(o.fecha_pago_saldo || o.updatedAt || o.updated_at, selectedDate);
-              // 🔧 NUEVO: separamos "RETIRO" (la orden se completó, se cobró o ya estaba
-              // pagada — 'sin saldo' pendiente) de "CRÉDITO" (se movió adelante pero
-              // quedó con saldo pendiente a crédito, sin cobrar nada en este momento).
-              // Mismo idioma que el Libro Diario General.
-              const pSaldo = String(o.formaPagoSaldo || o.forma_pago_saldo || '').toLowerCase();
-              const esCredito = (pSaldo.includes('crédit') || pSaldo.includes('credit')) && saldoFinalReal > 0.01;
-              if (esCredito) {
-                  txs.push({ id: `pickup-${o.id}`, type: 'CRÉDITO', description: clienteDe(o), details: tituloDe(o), orderNumber: numOrden, income: 0, expense: 0, balanceNote: 'A CRÉDITO', momento, horaAproximada: true, isManual: false, isAnulada: false, originalOrder: o, paymentMethod: o.formaPagoSaldo || o.forma_pago_saldo || 'CRÉDITO' });
-              } else {
-                  txs.push({ id: `pickup-${o.id}`, type: 'RETIRO', description: clienteDe(o), details: tituloDe(o), orderNumber: numOrden, income: saldoFinalReal, expense: 0, balanceNote: 'COMPLETADO', momento, horaAproximada: true, isManual: false, isAnulada: false, originalOrder: o, paymentMethod: o.formaPagoSaldo || o.forma_pago_saldo || 'EFECTIVO' });
-              }
-          }
-      }
-    });
-
-    relevantOrders.forEach(o => {
-        const updatedDate = toLocalDateStr(o.updatedAt || o.updated_at);
-        if (o.status === 'ANULADA' && updatedDate === selectedDate) {
-            const cobroOriginal = isUserMatch(o.recibido_por_anticipo, targetUserName, o.recibido_por_anticipo_id, targetUserId)
-                || (!o.recibido_por_anticipo && !o.recibido_por_anticipo_id && isUserInList(o.vendedor_ids, o.vendedor, { id: targetUserId, name: targetUserName }));
-            if (cobroOriginal && Number(o.anticipo) > 0) {
-                const numOrden = o.order_number || o.orderNumber || o.id;
-                txs.push({ id: `cancel-${o.id}`, type: 'ANULACIÓN', description: clienteDe(o), details: tituloDe(o), orderNumber: numOrden, income: 0, expense: Number(o.anticipo), balanceNote: 'ANULADO', momento: momentoDelDia(o.updatedAt || o.updated_at, selectedDate), horaAproximada: true, isManual: false, isAnulada: true, originalOrder: o, paymentMethod: o.formaPagoAnticipo || o.forma_pago_anticipo || 'EFECTIVO' });
-            }
-        }
-    });
-    
     valesDelDia.forEach(vale => {
         txs.push({ id: `vale-${vale.id}`, type: 'VALE CAJA', description: vale.concepto, details: vale.recibido_por ? `A: ${vale.recibido_por}` : '', orderNumber: `VC-${String(vale.id).padStart(5, '0')}`, income: 0, expense: Number(vale.monto), balanceNote: 'EGRESO', momento: momentoDelDia(vale.created_at, selectedDate), isManual: false, isAnulada: false, isVale: true, paymentMethod: 'EFECTIVO' });
     });
 
     return txs;
-  }, [orders, selectedDate, targetUserName, valesDelDia]);
+  }, [movimientosTodos, selectedDate, targetUserName, targetUserId, valesDelDia]);
 
   // 🔧 NUEVO: buscador dentro del reporte del día actual (declarado aquí, antes de
   // usarse en visibleTransactions más abajo)

@@ -3,6 +3,7 @@ import { monedaActual } from '@/utils/empresa'; // 🔧 moneda de Configuración
 import { User, FileText, Phone, ShoppingCart, DollarSign, Wallet, ShieldAlert, History, X, Edit2 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { cn } from '@/lib/utils';
+import { ordenEsDeCliente } from '@/utils/clientes';
 
 const formatCurrency = (val) => new Intl.NumberFormat('en-US', { style: 'currency', currency: monedaActual() }).format(val || 0);
 
@@ -17,11 +18,7 @@ const ClientExpedienteModal = ({ cliente, orders = [], onClose, onEditClient, on
       if (!cliente) return;
       setLoading(true);
       const t = setTimeout(() => {
-          const ordenadas = orders.filter(o => {
-              const matchIdentificacion = cliente.empresa && (o.ruc === cliente.empresa || o.cedula === cliente.empresa || o.cliente_identificacion === cliente.empresa);
-              const matchNombre = (o.cliente || o.cliente_nombre)?.toLowerCase() === cliente.nombre?.toLowerCase();
-              return matchIdentificacion || matchNombre;
-          }).sort((a, b) => new Date(b.created_at || b.createdAt) - new Date(a.created_at || a.createdAt));
+          const ordenadas = orders.filter(o => ordenEsDeCliente(o, cliente)).sort((a, b) => new Date(b.created_at || b.createdAt) - new Date(a.created_at || a.createdAt));
           setOrdenesCliente(ordenadas);
           setLoading(false);
       }, 200);

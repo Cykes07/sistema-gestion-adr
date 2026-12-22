@@ -4,7 +4,7 @@ import { supabase } from '../supabaseClient';
 import { Calendar as CalendarIcon, Printer, Loader2, BookOpen, DollarSign, Building, TrendingDown, Filter, Users, Search } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { cn } from '@/lib/utils';
-import { momentoDelDia, momentoDelAbono, horaCorta, ordenarPorMomento, claseMetodo, claseNota, responsableDeAbono } from '@/utils/movimientosDia';
+import { horaCorta, ordenarPorMomento, claseMetodo, claseNota, movimientosDeOrdenes, movimientosDeVales, retiroDeOrden } from '@/utils/movimientosDia';
 
 const FILTROS = ['TODOS', 'EFECTIVO', 'BANCOS / TRANSFERENCIAS', 'SOLO INGRESOS', 'SOLO EGRESOS'];
 
@@ -35,6 +35,8 @@ const GeneralLedgerPanel = ({ orders = [], staffUsers = [], user }) => {
   // cada "movimiento" que esa orden generó en el libro diario (creación/anticipo,
   // cada abono, el retiro/saldo, la anulación si aplica) — así se puede rastrear
   // rápido todo el camino de una orden, no solo dónde nació.
+  const movimientosTodos = useMemo(() => movimientosDeOrdenes(orders), [orders]);
+
   const globalSearchResults = useMemo(() => {
       const term = filtroOrden.trim().toLowerCase();
       if (term.length < 2) return [];
@@ -46,42 +48,20 @@ const GeneralLedgerPanel = ({ orders = [], staffUsers = [], user }) => {
       });
 
       const resultados = [];
+      const infoDe = (o) => ({ id: o.id, numOrden: o.orderNumber || o.order_number || o.id, cliente: o.cliente || o.cliente_nombre });
 
       matchingOrders.forEach(o => {
-          const numOrden = o.orderNumber || o.order_number || o.id;
-          const cliente = o.cliente || o.cliente_nombre;
-          const baseInfo = { id: o.id, numOrden, cliente };
-
-          // 1. Creación / Anticipo
           const fechaCreacion = toLocalDateStr(o.created_at || o.createdAt);
-          if (fechaCreacion) resultados.push({ ...baseInfo, fecha: fechaCreacion, evento: 'Creación / Anticipo' });
+          if (fechaCreacion) resultados.push({ ...infoDe(o), fecha: fechaCreacion, evento: 'Creación / Anticipo' });
+      });
 
-          // 2. Cada Abono
-          (o.abonos || []).forEach(abono => {
-              const fechaAbono = toLocalDateStr(abono.fecha);
-              if (fechaAbono) resultados.push({ ...baseInfo, fecha: fechaAbono, evento: 'Abono' });
-          });
-
-          // 3. Saldo/Retiro (si la orden llegó a un estado de cobro final)
-          // 🔧 FIX: antes se ocultaba este evento si la fecha coincidía con la de
-          // creación (pensado para evitar "redundancia"), pero eso hacía que
-          // desapareciera por completo cuando la orden se creaba y se retiraba el
-          // mismo día. Ahora siempre aparece cuando corresponde, sin importar la fecha.
-          if (['FINALIZADA', 'VENTAS POR RETIRAR', 'POR COBRAR', 'VERIFICACIÓN', 'ENTREGADO'].includes(o.status)) {
-              const fechaSaldo = toLocalDateStr(o.fecha_pago_saldo || o.updated_at || o.updatedAt);
-              const saldoCobrado = (Number(o.financials?.total) || 0) - (Number(o.anticipo) || 0) - (Number(o.retencion) || 0);
-              const totalAbonado = (o.abonos || []).reduce((acc, a) => acc + Number(a.monto), 0);
-              const saldoFinalReal = saldoCobrado - totalAbonado;
-              const pSaldo = String(o.formaPagoSaldo || '').toLowerCase();
-              const esCredito = (pSaldo.includes('crédit') || pSaldo.includes('credit')) && saldoFinalReal > 0.01;
-              if (fechaSaldo) resultados.push({ ...baseInfo, fecha: fechaSaldo, evento: esCredito ? 'Crédito' : 'Retiro' });
-          }
-
-          // 4. Anulación
-          if (o.status === 'ANULADA') {
-              const fechaAnulacion = toLocalDateStr(o.updated_at || o.updatedAt);
-              if (fechaAnulacion) resultados.push({ ...baseInfo, fecha: fechaAnulacion, evento: 'Anulación' });
-          }
+      // Abonos, retiro y anulación: los mismos movimientos que muestra el día en el libro.
+      const EVENTOS = { ABONO: 'Abono', 'DEVOLUCIÓN': 'Devolución', 'ANULACIÓN': 'Anulación' };
+      const ids = new Set(matchingOrders.map(o => o.id));
+      movimientosTodos.forEach(tx => {
+          if (!tx.order || !ids.has(tx.order.id) || tx.tipo === 'VENTA') return;
+          const evento = tx.tipo === 'RETIRO' ? (tx.retiro?.esCredito ? 'Crédito' : 'Retiro') : EVENTOS[tx.tipo];
+          if (evento) resultados.push({ ...infoDe(tx.order), fecha: tx.dia, evento });
       });
 
       // Quita duplicados exactos (mismo orden + misma fecha + mismo evento)
@@ -96,7 +76,7 @@ const GeneralLedgerPanel = ({ orders = [], staffUsers = [], user }) => {
       return sinDuplicados
           .sort((a, b) => new Date(b.fecha) - new Date(a.fecha))
           .slice(0, 20); // no saturar la pantalla
-  }, [orders, filtroOrden]);
+  }, [orders, filtroOrden, movimientosTodos]);
 
   // 1. CARGA DE DATOS PRINCIPALES
   useEffect(() => {
@@ -124,119 +104,11 @@ const GeneralLedgerPanel = ({ orders = [], staffUsers = [], user }) => {
     fetchData();
   }, [selectedDate]);
 
-  // 2. CÁLCULO DE TRANSACCIONES DEL DÍA
-  const transactions = useMemo(() => {
-    const txs = [];
-
-    orders.forEach(o => {
-      const createdDateStr = toLocalDateStr(o.createdAt || o.created_at);
-      const updatedDateStr = toLocalDateStr(o.updatedAt || o.updated_at);
-      const balanceDateStr = o.fecha_pago_saldo ? toLocalDateStr(o.fecha_pago_saldo) : updatedDateStr;
-      
-      const oId = o.id || Math.random().toString(36).substring(7);
-      const numOrden = formatOrderId(o);
-      const cliente = o.cliente || o.cliente_nombre || 'Cliente General';
-      const titulo = o.tipoLetrero || o.tipo_trabajo || 'Sin Título';
-
-      // ANTICIPOS (VENTAS)
-      if (createdDateStr === selectedDate && Number(o.anticipo) > 0) {
-        const saldoPendiente = (Number(o.financials?.total) || 0) - Number(o.anticipo) - (Number(o.retencion) || 0);
-        txs.push({
-          id: `ant-${oId}`,
-          tipo: 'VENTA',
-          cliente, titulo, orden: numOrden,
-          vendedor: o.recibido_por_anticipo || o.vendedor || 'Sistema',
-          vendedorId: o.recibido_por_anticipo_id || (o.vendedor_ids && o.vendedor_ids[0]) || null,
-          metodo: o.formaPagoAnticipo || o.forma_pago_anticipo || 'Efectivo',
-          ingreso: Number(o.anticipo), egreso: 0,
-          nota: saldoPendiente > 0.01 ? 'SALDO PDTE' : 'PAGADO', // 🔧 NUEVO: misma nota que el Reporte Diario
-          momento: momentoDelDia(o.createdAt || o.created_at, selectedDate)
-        });
-      }
-
-      // ABONOS
-      (o.abonos || []).forEach((abono, idx) => {
-        if (toLocalDateStr(abono.fecha) === selectedDate) {
-          const responsable = responsableDeAbono(o, abono);
-          const monto = Number(abono.monto) || 0;
-          const esDevolucion = monto < 0;
-          txs.push({
-            id: `abo-${oId}-${idx}`,
-            tipo: esDevolucion ? 'DEVOLUCIÓN' : 'ABONO',
-            cliente, titulo, orden: numOrden,
-            vendedor: responsable.nombre || 'Sistema',
-            vendedorId: responsable.id || null,
-            metodo: abono.metodoPago || 'Efectivo',
-            ingreso: esDevolucion ? 0 : monto, egreso: esDevolucion ? -monto : 0,
-            nota: esDevolucion ? 'DEVOLUCIÓN' : 'ABONO REGISTRADO',
-            momento: momentoDelAbono(abono),
-            notaHora: 'El abono se registró otro día; no tiene hora de este día.'
-          });
-        }
-      });
-
-      // SALDOS (RETIRO o CRÉDITO)
-      // 🔥 SOLUCIÓN AL DINERO FANTASMA: Quitamos 'VENTAS POR RETIRAR' 🔥
-      const isRelevantStatus = ['FINALIZADA', 'ENTREGADO'].includes(o.status);
-      const saldoCobrado = (Number(o.financials?.total) || 0) - (Number(o.anticipo) || 0) - (Number(o.retencion) || 0);
-      const totalAbonado = (o.abonos || []).reduce((acc, a) => acc + Number(a.monto), 0);
-      const saldoFinalReal = saldoCobrado - totalAbonado;
-
-      // 🔧 NUEVO: mismo idioma que el Reporte Diario del vendedor — "RETIRO" (la orden
-      // se completó, con o sin cobro pendiente) vs "CRÉDITO" (se movió adelante pero
-      // quedó con saldo pendiente a crédito, sin cobrar nada en este momento).
-      if (balanceDateStr === selectedDate && isRelevantStatus) {
-        const pSaldo = String(o.formaPagoSaldo || '').toLowerCase();
-        const esCredito = (pSaldo.includes('crédit') || pSaldo.includes('credit')) && saldoFinalReal > 0.01;
-        txs.push({
-          id: `sal-${oId}`,
-          tipo: esCredito ? 'CRÉDITO' : 'RETIRO',
-          cliente, titulo, orden: numOrden,
-          vendedor: o.recibido_por_saldo || o.vendedor || 'Sistema',
-          vendedorId: o.recibido_por_saldo_id || (o.vendedor_ids && o.vendedor_ids[0]) || null,
-          metodo: o.formaPagoSaldo || (esCredito ? 'Crédito' : 'Efectivo'),
-          ingreso: esCredito ? 0 : saldoFinalReal, egreso: 0,
-          nota: esCredito ? 'A CRÉDITO' : 'COMPLETADO',
-          momento: momentoDelDia(o.fecha_pago_saldo || o.updatedAt || o.updated_at, selectedDate),
-          horaAproximada: true // es la hora de la última modificación de la orden (no hay hora propia del cobro del saldo)
-        });
-      }
-
-      // ANULACIONES
-      if (o.status === 'ANULADA' && updatedDateStr === selectedDate && Number(o.anticipo) > 0) {
-        txs.push({
-          id: `anu-${oId}`,
-          tipo: 'ANULACIÓN',
-          cliente, titulo, orden: numOrden,
-          vendedor: o.recibido_por_anticipo || o.vendedor || 'Sistema',
-          vendedorId: o.recibido_por_anticipo_id || (o.vendedor_ids && o.vendedor_ids[0]) || null,
-          metodo: o.formaPagoAnticipo || 'Efectivo',
-          ingreso: 0, egreso: Number(o.anticipo),
-          nota: 'ANULADO',
-          momento: momentoDelDia(o.updatedAt || o.updated_at, selectedDate),
-          horaAproximada: true
-        });
-      }
-    });
-
-    // VALES DE CAJA (Solo llegarán los aprobados según la consulta)
-    valesDelDia.forEach((vale, idx) => {
-      txs.push({
-        id: `val-${vale.id || idx}`,
-        tipo: 'VALE DE CAJA',
-        cliente: 'USO INTERNO', titulo: vale.concepto, orden: `VC-${String(vale.id).padStart(5, '0')}`,
-        vendedor: vale.vendedor || 'Sistema',
-        vendedorId: vale.vendedor_id || null,
-        metodo: 'Efectivo', 
-        ingreso: 0, egreso: Number(vale.monto),
-        nota: 'EGRESO INTERNO',
-        momento: momentoDelDia(vale.created_at, selectedDate),
-        notaHora: 'El vale se registró otro día; no tiene hora de este día.'
-      });
-    });
-
-    return ordenarPorMomento(txs);
-  }, [orders, selectedDate, valesDelDia]);
+  // 2. CÁLCULO DE TRANSACCIONES DEL DÍA (misma regla que la caja del vendedor y el Resumen de Cierre Diario)
+  const transactions = useMemo(() => ordenarPorMomento([
+    ...movimientosTodos.filter(tx => tx.dia === selectedDate),
+    ...movimientosDeVales(valesDelDia),
+  ]), [movimientosTodos, selectedDate, valesDelDia]);
 
   // 3. CÁLCULO MÁGICO DE CAJAS POR VENDEDOR (Inicio, Cierre, Entregado, Saldo Mañana)
   const cajasData = useMemo(() => {
@@ -566,7 +438,7 @@ const GeneralLedgerPanel = ({ orders = [], staffUsers = [], user }) => {
               </table>
            )}
            {!loading && transaccionesFiltradas.some(tx => tx.horaAproximada && tx.momento) && (
-               <p className="px-4 py-2 text-[11px] text-slate-400 border-t border-slate-100">* Retiros y anulaciones: hora de la última modificación de la orden.</p>
+               <p className="px-4 py-2 text-[11px] text-slate-400 border-t border-slate-100">* Hora aproximada: órdenes entregadas o anuladas antes de que el sistema guardara cada cambio de etapa (es la última modificación de la orden).</p>
            )}
         </div>
 

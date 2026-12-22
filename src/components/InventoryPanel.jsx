@@ -107,8 +107,9 @@ const InventoryPanel = ({ user, mode = 'manage' }) => {
           if (!vigente) return;
           if (error) { setProductosEnlazados({ error: true }); return; }
           const enlazados = (data || []).flatMap(p => {
-              const comp = (p.componentes_inventario || []).find(c => c && String(c.id) === idMaterial);
-              return comp ? [{ id: p.id, codigo: p.codigo, nombre: p.nombre, cantidad: comp.cantidad, activo: !!comp.activo }] : [];
+              const usos = (p.componentes_inventario || []).filter(c => c && String(c.id) === idMaterial);
+              const variantes = [...new Set(usos.map(c => c.variante).filter(Boolean))].join(' · ');
+              return usos.length ? [{ id: p.id, codigo: p.codigo, nombre: p.nombre, variantes, cantidad: usos[0].cantidad, activo: usos.every(c => c.activo) }] : [];
           });
           setProductosEnlazados(enlazados.sort((a, b) => String(a.nombre || '').localeCompare(String(b.nombre || ''))));
       });
@@ -1511,7 +1512,7 @@ const InventoryPanel = ({ user, mode = 'manage' }) => {
                                           {productosEnlazados.map(p => (
                                               <li key={p.id} className="px-3 py-1.5 text-xs flex items-center gap-2">
                                                   <span className="font-mono text-[10px] text-slate-400 w-14 shrink-0">{p.codigo || '—'}</span>
-                                                  <span className="flex-1 min-w-0 font-semibold text-slate-700 uppercase">{p.nombre}</span>
+                                                  <span className="flex-1 min-w-0 font-semibold text-slate-700 uppercase">{p.nombre}{p.variantes && <span className="ml-1.5 text-[10px] font-bold text-purple-700">{p.variantes}</span>}</span>
                                                   {p.activo && <span className="text-[9px] font-bold uppercase text-amber-600 shrink-0">Activo</span>}
                                                   <span className="text-slate-500 shrink-0 whitespace-nowrap">{p.cantidad} por unidad</span>
                                               </li>

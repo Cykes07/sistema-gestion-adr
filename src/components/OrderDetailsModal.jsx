@@ -15,6 +15,9 @@ import { isUserInList } from '@/utils/userMatch';
 import ClientExpedienteModal from './ClientExpedienteModal';
 import { medidaDelProducto, quitarMedidaDelTexto, referenciaCatalogo } from '@/utils/preciosProducto';
 import MedidaProducto from './MedidaProducto';
+import { EtiquetaVariante } from './VarianteProducto';
+import StockProducto, { useStockDeProductos } from './StockProducto';
+import { ESTADOS_QUE_RESERVAN, componentesDe, lineaDesdeCatalogo, produccionIniciada } from '@/utils/inventarioOrden';
 import DiferenciaPrecio from './DiferenciaPrecio';
 import TarifasVolumen from './TarifasVolumen';
 import ProductoCatalogoModal, { puedeEditarCatalogo } from './ProductoCatalogoModal';
@@ -22,6 +25,7 @@ import EmitirFacturaModal from './EmitirFacturaModal';
 import { useFacturacion } from '@/utils/facturaElectronica';
 import { historialDelCredito, fechaCorta } from '@/utils/historialCredito'; // 🔧 historial del crédito (23-oct)
 import { nombreEtapa } from '@/utils/historialEstados';
+import { retiroDeOrden, momentoDelAbono } from '@/utils/movimientosDia';
 
 // 🔧 CAMBIO 10 (Fase 1+2): sin 'CONTABILIDAD'. 'VERIFICACIÓN' se inserta
 // dinámicamente antes de 'FINALIZADA' SOLO si la orden tuvo algún pago
@@ -220,7 +224,7 @@ const moverStock = async (materialId, delta) => {
     }
 };
 
-const ProductProductionRow = ({ product, index, order, user, onProductUpdate, conMedidas = false, mayorista = false, catalogo = null, onEditarCatalogo = null }) => {
+const ProductProductionRow = ({ product, index, order, user, onProductUpdate, conMedidas = false, mayorista = false, catalogo = null, onEditarCatalogo = null, stock = null, versionStock = 0, onStockMovido = () => {} }) => {
     const { toast } = useToast();
     // Otra computadora (o un segundo clic) ya cambió este producto: se muestra como está y no se toca el inventario.
     const avisarCambio = (motivo) => toast({
@@ -265,7 +269,7 @@ const ProductProductionRow = ({ product, index, order, user, onProductUpdate, co
             if (vigente && data) setStockBodega(Object.fromEntries(data.map(f => [f.id, f])));
         });
         return () => { vigente = false; };
-    }, [claveMateriales]);
+    }, [claveMateriales, versionStock]);
     const textoStock = (id) => {
         const f = stockBodega[id];
         if (!f) return null;
@@ -359,6 +363,7 @@ const ProductProductionRow = ({ product, index, order, user, onProductUpdate, co
                 }
             }
             toast({ title: "Producto Revertido", description: "El producto ha vuelto a En Proceso y el inventario ha sido restaurado." });
+            onStockMovido();
         } catch (error) {
             console.error(error);
             toast({ title: "Error", description: "El producto volvió a En Proceso, pero hubo un problema al devolver el inventario. Revisa el historial del material.", variant: "destructive" });
@@ -443,6 +448,7 @@ const ProductProductionRow = ({ product, index, order, user, onProductUpdate, co
             toast({ title: "Error de Guardado", description: `No se finalizó el producto: ${error.message || 'problema de conexión'}. Intenta de nuevo.`, variant: "destructive" });
         } finally {
             setLoading(false);
+            if (finalizado) onStockMovido();
         }
     };
 
@@ -466,6 +472,7 @@ const ProductProductionRow = ({ product, index, order, user, onProductUpdate, co
                                 )}
                             </div>
                             {detalle && <div className="font-normal normal-case text-xs text-slate-500 mt-1">{detalle}</div>}
+                            <EtiquetaVariante producto={product} />
                             {/* 🔧 NUEVO: la Nota Técnica (observaciones internas) nunca se
                                 mostraba en esta vista — solo salía descripción. */}
                             {/* 🔧 Nota Técnica: dirigida a Ventas/Admin, NO a Producción */}
@@ -479,6 +486,13 @@ const ProductProductionRow = ({ product, index, order, user, onProductUpdate, co
                     );
                 })()}
              </td>
+             {stock && (
+                 <td className="px-2 py-4 align-top max-w-[11rem]">
+                     {componentesDe(stock.linea).length || stock.linea.variantes_opciones?.length ? (
+                         <StockProducto producto={stock.linea} stockPorId={stock.stockPorId} reservado={stock.reservado} enBodega={stock.enBodega} avisoVariante="Sin variante elegida" />
+                     ) : catalogo ? <div className="text-[10px] text-slate-400 text-center" title="En el Catálogo, este producto no tiene componentes de inventario enlazados.">Sin componentes</div> : null}
+                 </td>
+             )}
              {(() => {
                  const medida = medidaDelProducto(product);
                  const cantidad = Number(product.cantidad) || 0;
@@ -729,6 +743,15 @@ const OrderDetailsModal = ({ order, user, staffUsers = [], clients = [], orders 
       // Primero por nombre (si el vendedor reescribió la línea, el id viejo ya no corresponde); el id cubre productos renombrados.
       return catalogoOrden.porNombre[nombreCatalogoDe(prod).toUpperCase()] || (prod?.catalogo_id && catalogoOrden.porId[prod.catalogo_id]) || null;
   };
+
+  // Stock de cada producto en el desglose. Las órdenes viejas no guardaban los componentes: se toman del catálogo.
+  const conInventario = useModulo('inventario');
+  const [versionStock, setVersionStock] = useState(0);
+  const lineasConStock = useMemo(() => (order ? productosOrden : []).map(p => (
+      componentesDe(p).length || p?.variantes_opciones || !catalogoDeLinea(p) ? (p || {}) : { ...p, ...lineaDesdeCatalogo(catalogoDeLinea(p)) }
+  )), [order?.id, productosOrden, catalogoOrden]);
+  const { stockPorId, reservado } = useStockDeProductos(conInventario ? lineasConStock : [], order && conInventario ? orders : [], order?.id, `${versionStock}|${order?.id}|${order?.status}|${productosOrden.map(p => p?.estado_prod || '').join()}`);
+  const ordenReserva = ESTADOS_QUE_RESERVAN.includes(order?.status);
 
   useEffect(() => {
     let vigente = true;
@@ -1055,33 +1078,27 @@ const OrderDetailsModal = ({ order, user, staffUsers = [], clients = [], orders 
           if (!abono.fecha) return;
           eventos.push({
               icono: Receipt, color: 'text-teal-600', bg: 'bg-teal-50', borde: 'border-teal-200',
-              titulo: `Abono #${idx + 1}: $${Number(abono.monto).toFixed(2)}`, fecha: abono.fecha,
+              titulo: `Abono #${idx + 1}: $${Number(abono.monto).toFixed(2)}`, fecha: momentoDelAbono(abono) || abono.fecha,
               detalle: [abono.cobrador, abono.metodoPago].filter(Boolean).join(' — ') || null
           });
       });
 
-      // 4. Saldo / Retiro / Crédito
-      const isRelevantStatus = ['FINALIZADA', 'VENTAS POR RETIRAR', 'POR COBRAR', 'VERIFICACIÓN', 'ENTREGADO'].includes(order.status);
-      if (isRelevantStatus) {
-          const total = Number(order.financials?.total) || 0;
-          const anticipo = Number(order.anticipo) || 0;
-          const retencion = Number(order.retencion || order.financials?.retencion) || 0;
-          const totalAbonado = (order.abonos || []).reduce((acc, a) => acc + Number(a.monto), 0);
-          const saldoFinalReal = total - anticipo - retencion - totalAbonado;
-          const pSaldo = String(order.formaPagoSaldo || order.financials?.formaPagoSaldo || '').toLowerCase();
-          const esCredito = (pSaldo.includes('crédit') || pSaldo.includes('credit')) && saldoFinalReal > 0.01;
-          const fechaSaldo = order.fecha_pago_saldo || order.updated_at || order.updatedAt;
-          if (fechaSaldo) {
-              eventos.push(esCredito ? {
-                  icono: CreditCard, color: 'text-amber-600', bg: 'bg-amber-50', borde: 'border-amber-200',
-                  titulo: `A Crédito: $${saldoFinalReal.toFixed(2)} pendiente`, fecha: fechaSaldo,
-                  detalle: order.creditoVenceSaldo || order.financials?.creditoVenceSaldo ? `Vence: ${order.creditoVenceSaldo || order.financials?.creditoVenceSaldo}` : null
-              } : {
-                  icono: PackageCheck, color: 'text-orange-600', bg: 'bg-orange-50', borde: 'border-orange-200',
-                  titulo: saldoFinalReal > 0.01 ? `Retiro — Saldo cobrado: $${saldoFinalReal.toFixed(2)}` : 'Retiro — Completado (sin saldo pendiente)', fecha: fechaSaldo,
-                  detalle: [order.recibido_por_saldo, order.formaPagoSaldo].filter(Boolean).join(' — ') || null
-              });
-          }
+      // 4. Retiro: solo cuando la orden salió de Por Retirar (o de Ingresada, en la Venta Corta), pagada o con saldo.
+      // Misma regla que el Libro Diario y la caja del vendedor (utils/movimientosDia.js).
+      const retiro = retiroDeOrden(order);
+      if (retiro) {
+          const saldoTexto = retiro.cobrado ? `Saldo cobrado al retirar: $${retiro.cobrado.toFixed(2)} (${retiro.metodoCobro})`
+              : retiro.saldoPendiente ? (retiro.esCredito
+                  ? `A crédito: $${retiro.saldoPendiente.toFixed(2)} pendiente${retiro.venceCredito ? ` (vence ${retiro.venceCredito})` : ''}`
+                  : `Saldo pendiente: $${retiro.saldoPendiente.toFixed(2)}`)
+              : 'Pagada en su totalidad';
+          const conSaldo = retiro.saldoPendiente > 0;
+          eventos.push({
+              icono: conSaldo ? CreditCard : PackageCheck,
+              color: conSaldo ? 'text-amber-600' : 'text-orange-600', bg: conSaldo ? 'bg-amber-50' : 'bg-orange-50', borde: conSaldo ? 'border-amber-200' : 'border-orange-200',
+              titulo: 'Retiro — Entregada al cliente', fecha: retiro.fecha,
+              detalle: [saldoTexto, retiro.usuario ? `Por ${retiro.usuario}` : null, retiro.aproximada ? 'hora aproximada' : null].filter(Boolean).join(' — ')
+          });
       }
 
       // 5. Anulación (órdenes anuladas antes de guardar el historial de etapas)
@@ -1191,16 +1208,10 @@ const OrderDetailsModal = ({ order, user, staffUsers = [], clients = [], orders 
               </div>
             )}
 
-            <div className="bg-[#1e3a8a] text-white px-6 py-2 flex justify-between items-center text-xs shrink-0 relative z-10">
-                <span className="font-bold">Detalles de Orden</span>
-                <div className="flex items-center gap-2 opacity-80"><span>Home</span><span>{'>'}</span><span>{isTaskView ? 'Tareas' : 'Ordenes'}</span><span>{'>'}</span><span>Detalles</span></div>
-            </div>
-
             <div className="bg-white border-b border-gray-200 px-6 py-4 flex flex-col md:flex-row justify-between items-center gap-4 shrink-0 relative z-10 sticky top-0 shadow-sm">
-                <div className="flex items-center gap-4 text-blue-600 whitespace-nowrap overflow-x-auto max-w-full">
-                    <span className="cursor-not-allowed opacity-50 flex items-center gap-1 font-mono text-sm">{'< - '} 0000000</span>
-                    <span className="font-bold text-slate-900 text-2xl mx-2">Orden: <span className="font-mono">{formatOrderId(order.id)}</span></span>
-                    <span className="cursor-not-allowed opacity-50 flex items-center gap-1 font-mono text-sm">0000000 {' - >'}</span>
+                <div className="flex items-baseline gap-3 min-w-0 max-w-full">
+                    <span className="font-bold text-slate-900 text-2xl whitespace-nowrap">Orden: <span className="font-mono">{formatOrderId(order.id)}</span></span>
+                    {(order.tipoLetrero || order.tipo_trabajo) && <span className="text-sm font-medium text-slate-500 uppercase truncate">{order.tipoLetrero || order.tipo_trabajo}</span>}
                 </div>
                 <div className="flex items-center gap-2 flex-wrap justify-end">
                     {canActuallyEdit && <Button size="sm" variant="outline" className="border-blue-300 text-blue-700 hover:bg-blue-50 gap-2" onClick={() => onUpdateOrder && onUpdateOrder()}><Edit2 className="h-4 w-4" /> Editar Orden</Button>}
@@ -1353,6 +1364,7 @@ const OrderDetailsModal = ({ order, user, staffUsers = [], clients = [], orders 
                                 <tr>
                                     <th className="px-4 py-3 text-center font-bold w-12">#</th>
                                     <th className="px-4 py-3 text-left font-bold">Item a Producir</th>
+                                    {conInventario && <th className="px-2 py-3 text-center font-bold w-44">Stock</th>}
                                     {hayMedidas && <th className="px-4 py-3 text-center font-bold w-32">Medida</th>}
                                     {hayMedidas && showFinancials && <th className="px-4 py-3 text-right font-bold w-28">P. Base ($/m²)</th>}
                                     <th className={`px-4 py-3 text-center font-bold ${showFinancials ? 'w-32' : 'w-16'}`}>Cant.</th>
@@ -1364,9 +1376,11 @@ const OrderDetailsModal = ({ order, user, staffUsers = [], clients = [], orders 
                             <tbody className="divide-y divide-slate-200 bg-white">
                                 {productosOrden.map((prod, idx) => (
                                     <ProductProductionRow key={`${order.id}-${versionFilas}-${idx}`} product={prod} index={idx} order={order} user={user} onProductUpdate={handleProductUpdateLocal} conMedidas={hayMedidas} mayorista={clienteMayorista}
-                                        catalogo={catalogoDeLinea(prod)} onEditarCatalogo={puedeEditarProductos ? setProductoCatalogoEditando : null} />
+                                        catalogo={catalogoDeLinea(prod)} onEditarCatalogo={puedeEditarProductos ? setProductoCatalogoEditando : null}
+                                        versionStock={versionStock} onStockMovido={() => setVersionStock(v => v + 1)}
+                                        stock={conInventario ? { linea: lineasConStock[idx] || {}, stockPorId, reservado, enBodega: !ordenReserva || (produccionIniciada(prod) && prod.estado_prod !== 'EN_PROCESO') } : null} />
                                 ))}
-                                {(!productosOrden || productosOrden.length === 0) && (<tr><td colSpan={(showFinancials ? 6 : 4) + (hayMedidas ? (showFinancials ? 2 : 1) : 0)} className="px-4 py-8 text-center text-slate-400 italic">No hay productos registrados</td></tr>)}
+                                {(!productosOrden || productosOrden.length === 0) && (<tr><td colSpan={(showFinancials ? 6 : 4) + (conInventario ? 1 : 0) + (hayMedidas ? (showFinancials ? 2 : 1) : 0)} className="px-4 py-8 text-center text-slate-400 italic">No hay productos registrados</td></tr>)}
                             </tbody>
                         </table>
                     </div>
@@ -1873,6 +1887,7 @@ const OrderDetailsModal = ({ order, user, staffUsers = [], clients = [], orders 
                                                     <div className="font-bold">{nombre}</div>
                                                     {detalle && <div className="font-normal normal-case text-[10px] text-gray-500 mt-0.5">{detalle}</div>}
                                                     {medidaDelProducto(prod) && <div className="font-bold normal-case text-[11px] mt-0.5">MEDIDA: {medidaDelProducto(prod).texto}</div>}
+                                                    {prod.variante && <div className="font-bold text-[11px] mt-0.5">VARIANTE: {prod.variante}</div>}
                                                 </>
                                             );
                                         })()}

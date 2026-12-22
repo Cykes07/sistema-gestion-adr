@@ -3,17 +3,20 @@ import { X, Search, Loader2, FileCheck, Mail, Plus, AlertTriangle, CheckCircle2,
 import { Button } from '@/components/ui/button';
 import { supabase } from '../supabaseClient';
 import { monedaActual } from '@/utils/empresa';
+import { esRucDeRelleno } from '@/utils/clientes';
 import { llamarFacturacion, correoValido, CORREO_DE_RELLENO } from '@/utils/facturaElectronica';
 
 const dinero = (n) => new Intl.NumberFormat('en-US', { style: 'currency', currency: monedaActual() }).format(Number(n) || 0);
 const r2 = (n) => Math.round((Number(n) + Number.EPSILON) * 100) / 100;
+
+const identificacionReal = (ruc) => (esRucDeRelleno(ruc) ? '' : String(ruc || '').trim());
 
 // Datos del cliente que salen en la factura, tomados de su ficha (o de la orden si no tiene ficha).
 const compradorInicial = (order, clients) => {
   const cliente = (clients || []).find(c => String(c.id) === String(order?.cliente_id));
   const correo = String(cliente?.email || '').trim();
   return {
-    identificacion: String(cliente?.empresa || order?.ruc || '').trim(),
+    identificacion: identificacionReal(cliente?.empresa || order?.ruc),
     razonSocial: String(cliente?.nombre || order?.cliente || order?.cliente_nombre || '').trim(),
     direccion: String(cliente?.direccion || '').trim(),
     telefono: String(cliente?.telefono || order?.cliente_telefono || '').trim(),

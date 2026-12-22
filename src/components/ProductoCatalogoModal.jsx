@@ -6,6 +6,7 @@ import { Input } from '@/components/ui/Text';
 import { Switch } from '@/components/ui/switch';
 import { useToast } from '@/components/ui/use-toast';
 import ComponentesInventarioEditor from './ComponentesInventarioEditor';
+import VariantesProductoEditor, { TituloVariantes, componentesAVariantes, problemaEnVariantes, variantesAComponentes } from './VariantesProductoEditor';
 import { useModulo } from '@/utils/empresa';
 
 // Quién puede crear o corregir productos del catálogo (desde el Catálogo o desde el desglose de una orden).
@@ -19,6 +20,7 @@ const formularioVacio = () => ({
     tienePrecioDistribuidor: false,
     precios_distribuidor: [],
     es_por_metro: false,
+    tiene_variantes: false,
     componentes_inventario: []
 });
 
@@ -66,7 +68,8 @@ const formularioDesde = (item) => {
         tienePrecioDistribuidor: hasDistribuidorConfig,
         precios_distribuidor: loadedDistTiers,
         es_por_metro: item.es_por_metro || false,
-        componentes_inventario: Array.isArray(item.componentes_inventario) ? item.componentes_inventario : []
+        tiene_variantes: (item.componentes_inventario || []).some(c => c?.variante),
+        componentes_inventario: Array.isArray(item.componentes_inventario) ? item.componentes_inventario.map(c => (c?.variante === undefined && item.componentes_inventario.some(x => x?.variante) ? { ...c, variante: '' } : c)) : []
     };
 };
 
@@ -126,6 +129,11 @@ const ProductoCatalogoModal = ({ item = null, onClose, onSaved, capa = 'z-50' })
       }));
   };
 
+  const cambiarTieneVariantes = (activar) => setFormData(prev => ({
+      ...prev, tiene_variantes: activar,
+      componentes_inventario: activar ? componentesAVariantes(prev.componentes_inventario || []) : variantesAComponentes(prev.componentes_inventario || []),
+  }));
+
   const handleSave = async () => {
       if (!formData.nombre) return toast({ title: "Atención", description: "El nombre es obligatorio", variant: "destructive" });
       
@@ -140,6 +148,9 @@ const ProductoCatalogoModal = ({ item = null, onClose, onSaved, capa = 'z-50' })
       if (cleanedTiers.length === 0) {
           return toast({ title: "Atención", description: "Debe añadir al menos un precio público válido.", variant: "destructive" });
       }
+
+      const problema = conInventario && formData.tiene_variantes ? problemaEnVariantes(formData.componentes_inventario) : null;
+      if (problema) return toast({ title: "Revisa las variantes", description: problema, variant: "destructive" });
 
       const baseTier = cleanedTiers.find(t => t.es_base) || cleanedTiers[0];
       const baseDistTier = cleanedDistTiers.find(t => t.es_base) || cleanedDistTiers[0];
@@ -157,8 +168,8 @@ const ProductoCatalogoModal = ({ item = null, onClose, onSaved, capa = 'z-50' })
               precios_distribuidor: formData.tienePrecioDistribuidor ? cleanedDistTiers.map(t => ({cantidad: t.cantidad, precio: t.precio})) : [],
               es_por_metro: formData.es_por_metro,
               componentes_inventario: (formData.componentes_inventario || [])
-                  .filter(c => Number(c.cantidad) > 0)
-                  .map(c => ({ id: c.id, nombre: c.nombre, unidad: c.unidad || '', cantidad: Number(c.cantidad), ...(c.activo ? { activo: true } : {}) }))
+                  .filter(c => c.id != null && Number(c.cantidad) > 0)
+                  .map(c => ({ id: c.id, nombre: c.nombre, unidad: c.unidad || '', cantidad: Number(c.cantidad), ...(c.activo ? { activo: true } : {}), ...(formData.tiene_variantes && c.variante ? { variante: c.variante.trim() } : {}) }))
           };
 
           if (editingItem) {
@@ -303,11 +314,30 @@ const ProductoCatalogoModal = ({ item = null, onClose, onSaved, capa = 'z-50' })
                     </div>
                 </div>
 
-                {conInventario && <ComponentesInventarioEditor
-                    componentes={formData.componentes_inventario || []}
-                    porMetro={formData.es_por_metro}
-                    onChange={(componentes) => setFormData(prev => ({ ...prev, componentes_inventario: componentes }))}
-                />}
+                {conInventario && (
+                    <div className="bg-white p-4 rounded-xl border border-slate-200 shadow-sm flex items-center justify-between gap-4">
+                        <div>
+                            <div className="font-bold text-slate-700 text-sm">Este producto tiene variantes</div>
+                            <p className="text-xs text-slate-500 mt-0.5">Enciéndelo si el vendedor debe elegir una opción (color, capacidad, modelo, talla…) y cada una usa su propio material.</p>
+                        </div>
+                        <Switch checked={formData.tiene_variantes} onCheckedChange={cambiarTieneVariantes} />
+                    </div>
+                )}
+                {conInventario && (formData.tiene_variantes ? (
+                    <div className="bg-white p-4 rounded-xl border border-slate-200 shadow-sm space-y-3">
+                        <div className="border-b border-slate-100 pb-2"><TituloVariantes /></div>
+                        <VariantesProductoEditor
+                            filas={formData.componentes_inventario || []}
+                            onChange={(filas) => setFormData(prev => ({ ...prev, componentes_inventario: filas }))}
+                        />
+                    </div>
+                ) : (
+                    <ComponentesInventarioEditor
+                        componentes={formData.componentes_inventario || []}
+                        porMetro={formData.es_por_metro}
+                        onChange={(componentes) => setFormData(prev => ({ ...prev, componentes_inventario: componentes }))}
+                    />
+                ))}
             </div>
 
             <div className="bg-slate-100 p-4 border-t border-slate-200 flex justify-end gap-3 shrink-0">

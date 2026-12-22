@@ -8,6 +8,49 @@ export const componentesDelCatalogo = (itemCatalogo) => (Array.isArray(itemCatal
   .filter(c => c && c.id != null && Number(c.cantidad) > 0)
   .map(c => ({ id: c.id, nombre: c.nombre, unidad: c.unidad || '', cantidad: Number(c.cantidad), ...(c.activo ? { activo: true } : {}) }));
 
+// Variantes: cada componente del catálogo lleva `variante` (AZUL, 2 GB, TALLA M…). Varias filas con el mismo nombre = una variante
+// que usa varios materiales. La línea de la orden copia las opciones (`variantes_opciones`) y sus `componentes` son los de la elegida.
+export const claveVariante = (nombre) => String(nombre ?? '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/\s+/g, ' ').trim().toUpperCase();
+
+export const variantesDelCatalogo = (itemCatalogo) => {
+  const grupos = new Map();
+  (Array.isArray(itemCatalogo?.componentes_inventario) ? itemCatalogo.componentes_inventario : []).forEach(c => {
+    const clave = claveVariante(c?.variante);
+    if (!clave) return;
+    if (!grupos.has(clave)) grupos.set(clave, { nombre: String(c.variante).trim(), filas: [] });
+    grupos.get(clave).filas.push(c);
+  });
+  return [...grupos.values()].map(g => ({ nombre: g.nombre, componentes: componentesDelCatalogo({ componentes_inventario: g.filas }) }));
+};
+
+export const elegirVariante = (linea, nombre) => {
+  const opcion = (linea?.variantes_opciones || []).find(v => claveVariante(v.nombre) === claveVariante(nombre));
+  return opcion ? { ...linea, variante: opcion.nombre, componentes: opcion.componentes || [] } : linea;
+};
+
+// Lo que una línea de orden o cotización copia del catálogo para el inventario.
+export const lineaDesdeCatalogo = (itemCatalogo) => {
+  const opciones = variantesDelCatalogo(itemCatalogo);
+  if (!opciones.length) return { componentes: componentesDelCatalogo(itemCatalogo), variantes_opciones: undefined, variante: undefined };
+  const linea = { componentes: [], variantes_opciones: opciones, variante: '' };
+  return opciones.length === 1 ? elegirVariante(linea, opciones[0].nombre) : linea;
+};
+
+export const produccionIniciada = (linea) => ['EN_PROCESO', 'FINALIZADO'].includes(linea?.estado_prod) || !!linea?.inventario_descontado;
+export const faltaVariante = (linea) => (linea?.variantes_opciones || []).length > 0 && !linea.variante && !produccionIniciada(linea);
+
+// Etiqueta corta del Catálogo de Precios: "4 COMPONENTES (2 DESCUENTA · 2 MAT. ACTIVO)".
+export const resumenComponentes = (itemCatalogo) => {
+  const lista = componentesDelCatalogo(itemCatalogo);
+  if (!lista.length) return 'SIN COMPONENTES';
+  const activos = lista.filter(c => c.activo).length;
+  const descuentan = lista.length - activos;
+  const base = `${lista.length} COMPONENTE${lista.length > 1 ? 'S' : ''}`;
+  if (!activos) return `${base} · DESCUENTA`;
+  if (!descuentan) return `${base} · MAT. ACTIVO`;
+  return `${base} (${descuentan} DESCUENTA · ${activos} MAT. ACTIVO)`;
+};
+
 // Los materiales activos (rollos, lonas, tóner) no se descuentan ni se reservan por venta: solo se muestran como referencia.
 export const componentesQueDescuentan = (producto) => componentesDe(producto).filter(c => !c.activo);
 
@@ -26,10 +69,13 @@ export const esVentaCorta = (order) => {
 // Al guardar la orden: los materiales del catálogo quedan prellenados (borrador de Producción) y, por eso, reservados.
 // No se toca un producto que Producción ya empezó, ya terminó o cuyos materiales ya editó a mano.
 export const conMaterialesReservados = (producto) => {
-  const componentes = componentesQueDescuentan(producto);
-  if (!componentes.length) return producto;
-  if (['EN_PROCESO', 'FINALIZADO'].includes(producto.estado_prod) || producto.inventario_descontado) return producto;
+  if (produccionIniciada(producto)) return producto;
   if (producto.materiales_borrador && !producto.materiales_auto) return producto;
+  const componentes = componentesQueDescuentan(producto);
+  if (!componentes.length) {
+    // Se cambió a un producto o variante que no descuenta: se suelta lo que estaba reservado.
+    return producto.materiales_auto ? { ...producto, materiales_borrador: undefined, sin_materiales_borrador: undefined, materiales_auto: undefined } : producto;
+  }
   return { ...producto, materiales_borrador: materialesDeComponentes(componentes, producto.cantidad), sin_materiales_borrador: false, materiales_auto: true };
 };
 

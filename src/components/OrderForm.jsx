@@ -8,7 +8,9 @@ import TarifasVolumen from './TarifasVolumen';
 import { SelectorHoraEntrega, PanelDisponibilidad } from './DisponibilidadEntrega';
 import { horariosDelDia, fechaLocal } from '@/utils/horariosEntrega';
 import StockProducto, { useStockDeProductos } from './StockProducto';
-import { componentesDelCatalogo, conMaterialesReservados } from '@/utils/inventarioOrden';
+import { conMaterialesReservados, elegirVariante, faltaVariante, lineaDesdeCatalogo } from '@/utils/inventarioOrden';
+import { completarLineaDesdeCatalogo, conMedidaYTotalCotizado } from '@/utils/lineaCatalogo';
+import SelectorVariante from './VarianteProducto';
 import { motion, AnimatePresence } from 'framer-motion';
 import { useDropzone } from 'react-dropzone';
 import { 
@@ -35,6 +37,7 @@ import {
 } from "@/components/ui/alert-dialog";
 import { getValidSellers } from '@/lib/utils';
 import { quienCobroLaOrden } from '@/utils/movimientosDia';
+import { esConsumidorFinal } from '@/utils/clientes';
 
 const getLocalDate = () => {
     const d = new Date();
@@ -328,8 +331,11 @@ const OrderForm = ({ currentUser, clients = [], staffUsers = [], orders = [], on
     fetchGlobalConfig();
   }, [initialData]);
 
+  // Se carga una sola vez por orden: `nextOrderNumber` cambia cuando otro vendedor guarda una orden y borraba lo que se estaba escribiendo.
+  const datosCargadosRef = useRef(null);
   useEffect(() => {
-    if (initialData) {
+    if (initialData && datosCargadosRef.current !== initialData) {
+      datosCargadosRef.current = initialData;
       let finData = {};
       if (initialData.financials) {
           if (typeof initialData.financials === 'string') {
@@ -450,6 +456,15 @@ const OrderForm = ({ currentUser, clients = [], staffUsers = [], orders = [], on
       }
     }
   }, [initialData, nextOrderNumber, currentUser]);
+
+  // Líneas que nacieron sin los datos del catálogo (sobre todo las que vienen de una cotización): recuperan medidas y variantes.
+  useEffect(() => {
+    if (!initialData || !catalogItems.length) return;
+    setFormData(prev => {
+      const productos = prev.productos.map(p => completarLineaDesdeCatalogo(p, catalogItems, { mayorista: prev.esMayorista, soloConMedida: !!initialData.id, conVariantes: initialData.status === 'VENTAS' }));
+      return productos.some((p, i) => p !== prev.productos[i]) ? { ...prev, productos } : prev;
+    });
+  }, [initialData, catalogItems]);
 
   const isAnticipoDateLocked = isBottomReadOnly || hasAbonosExtras || (isEditMode && !isAdmin && !!(initialData?.creditoVenceAnticipo || initialData?.credito_vence_anticipo));
   
@@ -661,7 +676,7 @@ const OrderForm = ({ currentUser, clients = [], staffUsers = [], orders = [], on
             precios_escalonados: item.precios_escalonados || [], precioDistribuidorBase: Number(item.precio_distribuidor) || 0,
             precios_distribuidor: item.precios_distribuidor || [], es_por_metro: item.es_por_metro || false,
             precio_minimo: Number(item.precio_minimo) || 0, precioMinimoManual: item.es_por_metro ? minP : '',
-            observaciones: item.observaciones || '', total: initialTotal, componentes: componentesDelCatalogo(item), catalogo_id: item.id
+            observaciones: item.observaciones || '', total: initialTotal, ...lineaDesdeCatalogo(item), catalogo_id: item.id
         };
 
         if (emptyIndex !== -1) {
@@ -708,7 +723,7 @@ const OrderForm = ({ currentUser, clients = [], staffUsers = [], orders = [], on
               venta_minima: minQty > 0 ? minQty : 1, cantidad: minQty > 0 ? minQty : 1, base: '', altura: '',
               es_por_metro: product.es_por_metro || false, precio_minimo: Number(product.precio_minimo) || 0,
               precioMinimoManual: product.es_por_metro ? minP : '', observaciones: product.observaciones || '', total: initialTotal,
-              componentes: componentesDelCatalogo(product), catalogo_id: product.id, cobrarMinimo: undefined
+              ...lineaDesdeCatalogo(product), catalogo_id: product.id, cobrarMinimo: undefined, ajusteManual: undefined, conservarTotal: undefined
           };
           if (index === newProducts.length - 1) newProducts.push({ descripcion: '', precioUnitario: '', cantidad: 1, base: '', altura: '', total: 0, venta_minima: 1, es_por_metro: false, precio_minimo: 0, precioMinimoManual: '', observaciones: '' });
           return { ...prev, productos: newProducts };
@@ -725,6 +740,11 @@ const OrderForm = ({ currentUser, clients = [], staffUsers = [], orders = [], on
             if (item.es_por_metro) item.ajusteManual = 'total';
             newProducts[index] = item; return { ...prev, productos: newProducts };
         }
+
+        if (item.conservarTotal && (field === 'base' || field === 'altura')) {
+            newProducts[index] = conMedidaYTotalCotizado(item, prev.esMayorista); return { ...prev, productos: newProducts };
+        }
+        if (field === 'cantidad' || field === 'ajusteManual') item.conservarTotal = undefined;
 
         const q = parseFloat(item.cantidad) || 0; const b = parseFloat(item.base) || 0; const a = parseFloat(item.altura) || 0; 
         const PRECIO_MINIMO_ITEM = minimoDeLinea(item, prev.esMayorista);
@@ -769,6 +789,8 @@ const OrderForm = ({ currentUser, clients = [], staffUsers = [], orders = [], on
     });
   };
 
+  const cambiarVariante = (index, nombre) => setFormData(prev => ({ ...prev, productos: prev.productos.map((p, i) => (i === index ? elegirVariante(p, nombre) : p)) }));
+
   const handleQuantityBlur = (index, value) => {
       const item = formData.productos[index]; if (!item.descripcion) return;
       const min = item.venta_minima !== undefined && item.venta_minima !== null ? parseInt(item.venta_minima, 10) : 1;
@@ -776,7 +798,7 @@ const OrderForm = ({ currentUser, clients = [], staffUsers = [], orders = [], on
       if (qty > 0 && min > 0 && qty < min) {
           toast({ title: "Venta Mínima", description: `Este producto exige mínimo ${min} unidades.`, variant: "destructive" });
           updateProduct(index, 'cantidad', min);
-      } else { updateProduct(index, 'cantidad', qty); }
+      } else if (String(qty) !== String(item.cantidad)) { updateProduct(index, 'cantidad', qty); }
   };
 
   const removeProduct = (idx) => { setFormData(prev => { if (prev.productos.length <= 1) return prev; return { ...prev, productos: prev.productos.filter((_, i) => i !== idx) }; }); };
@@ -980,6 +1002,12 @@ const OrderForm = ({ currentUser, clients = [], staffUsers = [], orders = [], on
 
     const invalidMetroProducts = validProducts.filter(p => p.es_por_metro && (p.base === '' || p.altura === ''));
     if (invalidMetroProducts.length > 0) { toast({ title: "Medidas Requeridas", description: "Debe colocar base y altura en cm para los productos por metro.", variant: "destructive" }); setLoading(false); return; }
+
+    const sinVariante = conInventario && mode !== 'payment_only' && !isEffectivelyReadOnly ? validProducts.find(faltaVariante) : null;
+    if (sinVariante) {
+        toast({ title: "Falta elegir la variante", description: `Elige la variante de "${sinVariante.descripcion.split(' - ')[0].trim()}" antes de guardar.`, variant: "destructive" });
+        setLoading(false); return;
+    }
 
     if (financials.saldoPendiente < -0.02) { 
         toast({ 
@@ -1284,6 +1312,11 @@ const OrderForm = ({ currentUser, clients = [], staffUsers = [], orders = [], on
 
                        {formData.clienteId && (
                            <div className="flex flex-col gap-1.5">
+                               {esConsumidorFinal({ nombre: formData.cliente }) && !isEffectivelyReadOnly && (
+                                   <div className="px-2.5 py-1.5 rounded-md border bg-amber-50 border-amber-200 text-amber-800 text-xs font-medium">
+                                       Consumidor Final: escribe en el <b>Título</b> el nombre de la persona (ej. "Placa de moto Angie Yagual") para ubicar el trabajo cuando venga a retirarlo.
+                                   </div>
+                               )}
                                {/* 🔧 NUEVO: datos del cliente visibles ANTES de guardar la orden */}
                                <div className="inline-flex flex-wrap items-center gap-x-3 gap-y-1 px-2.5 py-1.5 rounded-md border bg-slate-50 border-slate-200 text-xs">
                                    <span className="font-bold text-slate-700">
@@ -1449,6 +1482,8 @@ const OrderForm = ({ currentUser, clients = [], staffUsers = [], orders = [], on
                                     </div>
                                 )}
                                 
+                                {conInventario && <SelectorVariante producto={row} onElegir={nombre => cambiarVariante(idx, nombre)} soloLectura={isEffectivelyReadOnly} />}
+
                                 {row.es_por_metro && (
                                     <div className="flex flex-wrap items-center gap-2 mt-2 bg-purple-50 p-2 rounded-md border border-purple-200">
                                         <span className="text-xs font-bold text-purple-700">Medidas (cm):</span>

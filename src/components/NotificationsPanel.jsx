@@ -8,6 +8,7 @@ import { cn } from '@/lib/utils';
 import { createPortal } from 'react-dom';
 import StatusBadge from './StatusBadge';
 import { cambioDeEstado } from '@/utils/historialEstados';
+import { movimientosDeOrdenes, movimientosDeVales, sumarCaja, esMetodoEfectivo } from '@/utils/movimientosDia';
 
 // 🔧 Devuelve las fotos de comprobante de UN pago de una orden, para verlas directo desde
 // "Pagos por Verificar" sin abrir la orden. Clave: 'anticipo' | 'saldo' | 'abono_<i>'.
@@ -682,75 +683,98 @@ const NotificationsPanel = ({
       }
   };
 
-  // Calcula el resumen de Control Contable para UN día específico — misma
-  // lógica (ya corregida) de AccountingPanel.jsx, agrupando por id de
-  // vendedor en vez de por texto de nombre para no duplicar filas.
-  const getResumenContableDelDia = (fecha) => {
-      const closingsDelDia = dailyClosings.filter(c => (c.date ? String(c.date).split('T')[0].trim() : '') === fecha);
-      const reporteDelDia = accountingReports.find(r => r.fecha === fecha) || { estado: 'PENDIENTE', detalles_vendedores: [] };
+  // Resumen de Cierre Diario de UN día, caja por caja, con los mismos movimientos del Libro Diario General y del Reporte
+  // Diario del vendedor (utils/movimientosDia.js). Caja inicio, total en caja, depósito y saldo para mañana se calculan
+  // igual que en el Reporte Diario: así los tres cuadran.
+  const movimientosOrdenes = useMemo(() => movimientosDeOrdenes(orders), [orders]);
+  const movimientosVales = useMemo(() => movimientosDeVales(todosLosVales), [todosLosVales]);
 
-      const activeSellers = new Map();
-      const addSeller = (nombreCrudo) => {
-          if (!nombreCrudo) return;
-          const match = staffUsers.find(su => su.name?.toLowerCase().trim() === nombreCrudo?.toLowerCase().trim());
-          const key = match ? match.id : `sin-id:${nombreCrudo.toLowerCase().trim()}`;
-          if (!activeSellers.has(key)) activeSellers.set(key, match ? match.name : nombreCrudo);
+  const getResumenContableDelDia = (fecha) => {
+      const fechaDe = (c) => (c?.date ? String(c.date).split('T')[0].trim() : '');
+      const closingsDelDia = dailyClosings.filter(c => fechaDe(c) === fecha);
+      const reporteDelDia = accountingReports.find(r => r.fecha === fecha) || { estado: 'PENDIENTE', detalles_vendedores: [] };
+      const normalizar = (t) => String(t || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').trim();
+
+      const cajas = new Map();
+      const cajaDe = (clave, nombre, id) => {
+          if (!cajas.has(clave)) cajas.set(clave, { nombre, id, txs: [] });
+          return cajas.get(clave);
       };
       closingsDelDia.forEach(c => {
           const usr = staffUsers.find(su => String(su.id) === String(c.user_id));
-          if (usr) activeSellers.set(usr.id, usr.name);
+          cajaDe(String(c.user_id), usr?.name || `Usuario #${String(c.user_id).substring(0, 5)}`, c.user_id);
       });
-      orders.forEach(o => {
-          const createdDateStr = toLocalDateStr(o.created_at || o.createdAt);
-          const balanceDateStr = toLocalDateStr(o.fecha_pago_saldo || o.updated_at || o.updatedAt);
-          if (createdDateStr === fecha) addSeller(o.recibido_por_anticipo || o.vendedor);
-          if (balanceDateStr === fecha && (o.status === 'FINALIZADA' || o.status === 'ENTREGADO')) addSeller(o.recibido_por_saldo || o.vendedor);
-      });
+      const cajaDelMovimiento = (tx) => {
+          const usr = tx.vendedorId
+              ? staffUsers.find(su => String(su.id) === String(tx.vendedorId))
+              : staffUsers.find(su => normalizar(su.name) === normalizar(tx.vendedor));
+          if (usr) return cajaDe(String(usr.id), usr.name, usr.id);
+          if (tx.vendedorId) return cajaDe(String(tx.vendedorId), tx.vendedor, tx.vendedorId);
+          return cajaDe(`sin-id:${normalizar(tx.vendedor)}`, tx.vendedor, null);
+      };
+      const deLaCaja = (caja, tx) => (caja.id && tx.vendedorId ? String(tx.vendedorId) === String(caja.id) : normalizar(tx.vendedor) === normalizar(caja.nombre));
 
-      const sellersData = Array.from(activeSellers.values()).map(sellerName => {
-          const sellerUser = staffUsers.find(su => su.name?.toLowerCase().trim() === sellerName?.toLowerCase().trim());
-          const closing = sellerUser ? closingsDelDia.find(c => String(c.user_id) === String(sellerUser.id)) : null;
-          const amountToAccounting = closing ? Number(closing.amount_to_accounting || 0) : 0;
+      [...movimientosOrdenes, ...movimientosVales].forEach(tx => { if (tx.dia === fecha) cajaDelMovimiento(tx).txs.push(tx); });
 
-          let totalTransfers = 0;
-          orders.forEach(o => {
-              const createdDateStr = toLocalDateStr(o.created_at || o.createdAt);
-              const balanceDateStr = toLocalDateStr(o.fecha_pago_saldo || o.updated_at || o.updatedAt);
-              const isClosed = o.status === 'FINALIZADA' || o.status === 'ENTREGADO';
+      // Caja inicio: la guardada en el cierre de ese día (días pasados); hoy, el saldo del último cierre más el efectivo de los
+      // días que quedaron sin cierre (igual que el Reporte Diario del vendedor).
+      const cajaInicio = (caja, closing) => {
+          if (closing && fecha !== hoyStr) return Number(closing.opening_cash) || 0;
+          if (!caja.id) return 0;
+          const anterior = dailyClosings
+              .filter(c => String(c.user_id) === String(caja.id) && fechaDe(c) && fechaDe(c) < fecha)
+              .sort((a, b) => fechaDe(b).localeCompare(fechaDe(a)))[0];
+          const desde = anterior ? fechaDe(anterior) : '2000-01-01';
+          const flotante = [...movimientosOrdenes, ...movimientosVales]
+              .filter(tx => tx.dia > desde && tx.dia < fecha && esMetodoEfectivo(tx.metodo) && deLaCaja(caja, tx))
+              .reduce((acc, tx) => acc + (Number(tx.ingreso) || 0) - (Number(tx.egreso) || 0), 0);
+          return (anterior ? Number(anterior.final_balance) || 0 : 0) + flotante;
+      };
 
-              if (createdDateStr === fecha) {
-                  const cobradorAnt = o.recibido_por_anticipo || o.vendedor;
-                  const matchesAnt = o.recibido_por_anticipo_id ? (sellerUser && o.recibido_por_anticipo_id === sellerUser.id) : (cobradorAnt?.toLowerCase().trim() === sellerName?.toLowerCase().trim());
-                  if (matchesAnt) {
-                      const val = Number(o.anticipo) || 0;
-                      if (val > 0 && (o.forma_pago_anticipo?.includes('Transferencia') || o.forma_pago_anticipo?.includes('Depósito'))) totalTransfers += val;
-                  }
-              }
-              if (balanceDateStr === fecha && isClosed) {
-                  const cobradorSal = o.recibido_por_saldo || o.vendedor;
-                  const matchesSal = o.recibido_por_saldo_id ? (sellerUser && o.recibido_por_saldo_id === sellerUser.id) : (cobradorSal?.toLowerCase().trim() === sellerName?.toLowerCase().trim());
-                  if (matchesSal) {
-                      const saldoCobrado = (Number(o.financials?.total) || 0) - (Number(o.anticipo) || 0) - (Number(o.retencion) || 0);
-                      if (saldoCobrado > 0 && (o.forma_pago_saldo?.includes('Transferencia') || o.forma_pago_saldo?.includes('Depósito'))) totalTransfers += saldoCobrado;
-                  }
-              }
-          });
-
+      const sellersData = Array.from(cajas.values()).map(caja => {
+          const closing = caja.id ? closingsDelDia.find(c => String(c.user_id) === String(caja.id)) : null;
+          const manuales = (Array.isArray(closing?.manual_transactions) ? closing.manual_transactions : [])
+              .map(t => ({ metodo: t.paymentMethod || 'Efectivo', ingreso: Number(t.income) || 0, egreso: Number(t.expense) || 0 }));
+          const suma = sumarCaja([...caja.txs, ...manuales]);
+          const inicio = cajaInicio(caja, closing);
+          const enCaja = inicio + suma.efectivo - suma.egresos;
+          const deposito = Number(closing?.amount_to_accounting) || 0;
           const savedDetails = reporteDelDia?.detalles_vendedores || [];
-          const verification = savedDetails.find(d => sellerUser && d.vendedor_id ? d.vendedor_id === sellerUser.id : d.vendedor?.toLowerCase().trim() === sellerName?.toLowerCase().trim()) || { status: 'PENDIENTE' };
-
-          return { name: sellerName, expectedCash: amountToAccounting, expectedTransfers: totalTransfers, hasData: amountToAccounting > 0 || totalTransfers > 0 || closing !== null, verification };
-      }).filter(s => s.hasData);
+          const verification = savedDetails.find(d => caja.id && d.vendedor_id ? String(d.vendedor_id) === String(caja.id) : normalizar(d.vendedor) === normalizar(caja.nombre)) || { status: 'PENDIENTE' };
+          return {
+              name: caja.nombre, inicio, efectivo: suma.efectivo, egresos: suma.egresos, transferencias: suma.otrosMedios,
+              enCaja, deposito, saldoManana: enCaja - deposito, cerroCaja: !!closing, verification,
+              hasData: caja.txs.length > 0 || !!closing,
+          };
+      }).filter(s => s.hasData).sort((a, b) => String(a.name).localeCompare(String(b.name)));
 
       const totals = sellersData.reduce((acc, curr) => {
-          acc.cash += curr.expectedCash;
-          acc.transfers += curr.expectedTransfers;
+          acc.efectivo += curr.efectivo;
+          acc.transfers += curr.transferencias;
+          acc.cash += curr.deposito;
           if (curr.verification.status === 'VERIFICADO') acc.verifiedCount += 1;
           return acc;
-      }, { cash: 0, transfers: 0, verifiedCount: 0, totalSellers: sellersData.length });
+      }, { efectivo: 0, transfers: 0, cash: 0, verifiedCount: 0, totalSellers: sellersData.length });
 
       return { sellersData, totals, estado: reporteDelDia.estado };
   };
+
+  const [ahora, setAhora] = useState(() => new Date());
+  useEffect(() => {
+      if (!isAdmin) return;
+      const refrescar = async () => {
+          if (document.visibilityState !== 'visible') return;
+          setAhora(new Date());
+          const [{ data: closingsData, error: e1 }, { data: valesData, error: e2 }] = await Promise.all([
+              supabase.from('daily_closings').select('*').order('date', { ascending: false }).limit(300),
+              supabase.from('vales_caja').select('*').order('fecha', { ascending: false }).limit(300),
+          ]);
+          if (!e1 && closingsData) setDailyClosings(closingsData);
+          if (!e2 && valesData) setTodosLosVales(valesData);
+      };
+      const id = setInterval(refrescar, 60000);
+      return () => clearInterval(id);
+  }, [isAdmin]);
 
   const formatDate = (dateString) => {
     if (!dateString) return '-';
@@ -851,11 +875,15 @@ const NotificationsPanel = ({
   // 🔧 CAMBIO 9: ¿están TODOS los checks del día? Recién ahí se habilita el botón
   // "Archivar Jornada" de arriba. Mientras falte algo, la jornada sale como
   // PENDIENTE y el botón queda gris con un tooltip de qué falta.
+  const resumenDelDia = useMemo(() => getResumenContableDelDia(fechaMaestra),
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  [fechaMaestra, dailyClosings, accountingReports, staffUsers, movimientosOrdenes, movimientosVales, hoyStr]);
+
   const construirEstadoArchivo = () => {
       if (!isAdmin) return { listo: false, faltantes: [] };
       if (diaEstaArchivado) return { listo: false, faltantes: [] }; // ya archivada (se muestra botón "Reabrir")
       if (fechaMaestra < FECHA_INICIO_AUDITORIA) return { listo: false, faltantes: ['Esta fecha es anterior a septiembre 2026 (no se audita).'] };
-      const resumen = getResumenContableDelDia(fechaMaestra);
+      const resumen = resumenDelDia;
       const faltantes = [];
       // 🔧 CAMBIO 10 (traído adelante): sin requisito de "cajas por vendedor".
       const comprobanteOk = comprobanteDelDia;
@@ -952,7 +980,10 @@ const NotificationsPanel = ({
                                 <h3 className="font-bold text-slate-700 flex items-center gap-2">
                                     <ShieldCheck className="h-4 w-4 text-indigo-500"/> Resumen de Cierre Diario
                                 </h3>
-                                <p className="text-[10px] text-slate-400 mt-0.5">Fecha: {new Date(fechaMaestra + 'T12:00:00').toLocaleDateString('es-ES')}</p>
+                                <p className="text-[10px] text-slate-400 mt-0.5">
+                                    Fecha: {new Date(fechaMaestra + 'T12:00:00').toLocaleDateString('es-ES')}
+                                    {fechaMaestra === hoyStr && !diaEstaArchivado && <> · <span className="font-bold text-blue-600">{ahora.toLocaleTimeString('es-EC', { hour: '2-digit', minute: '2-digit', hour12: false })} (Tiempo real)</span></>}
+                                </p>
                             </div>
                             <span className={cn("text-[10px] font-bold px-2 py-1 rounded-full uppercase", diaEstaArchivado ? "bg-green-100 text-green-700" : "bg-yellow-100 text-yellow-700")}>
                                 {diaEstaArchivado ? 'Archivada' : 'Pendiente'}
@@ -962,18 +993,35 @@ const NotificationsPanel = ({
                             {loadingResumen ? (
                                 <div className="p-8 text-center text-slate-400"><Loader2 className="h-6 w-6 animate-spin mx-auto"/></div>
                             ) : (() => {
-                                const resumen = getResumenContableDelDia(fechaMaestra);
+                                const resumen = resumenDelDia;
                                 const comprobanteActual = comprobanteDelDia;
+                                const dato = (etiqueta, valor, clase = 'text-slate-700') => (
+                                    <div className="min-w-0">
+                                        <p className="text-[9px] font-bold uppercase text-slate-400 truncate">{etiqueta}</p>
+                                        <p className={cn("text-[11px] font-bold tabular-nums", clase)}>{formatCurrency(valor)}</p>
+                                    </div>
+                                );
                                 return (
                                     <div className="text-xs space-y-3">
-                                        <div className="grid grid-cols-2 gap-2">
-                                            <div className="bg-green-50 border border-green-200 rounded p-2">
+                                        <p className="flex items-start gap-1.5 text-[10px] leading-snug text-blue-700 bg-blue-50 border border-blue-100 rounded p-2">
+                                            <Info className="h-3.5 w-3.5 shrink-0 mt-px"/>
+                                            {diaEstaArchivado
+                                                ? 'Jornada archivada: estos son los montos finales del día.'
+                                                : 'Se actualiza con cada venta, abono y vale. En la noche cada vendedor cierra su caja y registra su depósito; ahí se confirma el monto a depositar.'}
+                                        </p>
+                                        <div className="grid grid-cols-3 gap-2">
+                                            <div className="bg-green-50 border border-green-200 rounded p-2 min-w-0">
                                                 <div className="flex items-center gap-1 text-green-700 text-[9px] font-bold uppercase"><DollarSign className="h-3 w-3"/> Efectivo</div>
-                                                <p className="text-sm font-black text-green-700">${resumen.totals.cash.toFixed(2)}</p>
+                                                <p className="text-sm font-black text-green-700 tabular-nums">{formatCurrency(resumen.totals.efectivo)}</p>
                                             </div>
-                                            <div className="bg-blue-50 border border-blue-200 rounded p-2">
-                                                <div className="flex items-center gap-1 text-blue-700 text-[9px] font-bold uppercase"><Landmark className="h-3 w-3"/> Transf.</div>
-                                                <p className="text-sm font-black text-blue-700">${resumen.totals.transfers.toFixed(2)}</p>
+                                            <div className="bg-slate-50 border border-slate-200 rounded p-2 min-w-0">
+                                                <div className="flex items-center gap-1 text-slate-600 text-[9px] font-bold uppercase"><Landmark className="h-3 w-3"/> Transf.</div>
+                                                <p className="text-sm font-black text-slate-800 tabular-nums">{formatCurrency(resumen.totals.transfers)}</p>
+                                            </div>
+                                            <div className="bg-blue-50 border border-blue-200 rounded p-2 min-w-0" title="Ventas nuevas + abonos del día, en efectivo y otros medios">
+                                                <div className="text-blue-700 text-[9px] font-bold uppercase truncate">Ingresos hoy</div>
+                                                <p className="text-sm font-black text-blue-700 tabular-nums">{formatCurrency(resumen.totals.efectivo + resumen.totals.transfers)}</p>
+                                                <p className="text-[9px] text-blue-500 leading-none">ventas + abonos</p>
                                             </div>
                                         </div>
 
@@ -1030,21 +1078,44 @@ const NotificationsPanel = ({
                                             </span>
                                         </button>
 
+                                        <div className="flex items-center justify-between gap-2 bg-slate-50 border border-slate-200 rounded p-2">
+                                            <div className="min-w-0">
+                                                <p className="font-bold text-slate-700">Monto a depositar</p>
+                                                <p className="text-[10px] text-slate-400 leading-tight">
+                                                    {diaEstaArchivado ? 'Total de los depósitos de las cajas.' : 'Suma de los depósitos que registró cada vendedor al cerrar su caja.'}
+                                                </p>
+                                            </div>
+                                            <span className="shrink-0 text-sm font-black text-amber-700 bg-amber-50 border border-amber-200 rounded px-2 py-0.5 tabular-nums">{formatCurrency(resumen.totals.cash)}</span>
+                                        </div>
+
                                         {resumen.sellersData.length > 0 ? (
-                                            <div className="bg-white border border-slate-200 rounded overflow-hidden">
-                                                <div className="grid grid-cols-[1fr_auto_auto] gap-2 px-2 py-1 bg-slate-50 text-[9px] font-bold text-slate-400 uppercase">
-                                                    <span>Usuario</span><span>Efectivo</span><span>Transf.</span>
-                                                </div>
+                                            <div className="bg-white border border-slate-200 rounded divide-y divide-slate-100">
                                                 {resumen.sellersData.map((s, i) => (
-                                                    <div key={i} className="grid grid-cols-[1fr_auto_auto] gap-2 items-center px-2 py-1.5 border-t border-slate-100">
-                                                        <span className="font-medium text-slate-700 truncate">{s.name}</span>
-                                                        <span className="text-slate-500 text-right">${s.expectedCash.toFixed(2)}</span>
-                                                        <span className="text-slate-500 text-right">${s.expectedTransfers.toFixed(2)}</span>
+                                                    <div key={i} className="px-2 py-2">
+                                                        <div className="flex items-center justify-between gap-2">
+                                                            <span className="font-bold text-slate-700 uppercase truncate">{s.name}</span>
+                                                            <span className="shrink-0 text-[10px] font-bold text-green-700 bg-green-50 border border-green-200 rounded px-1.5 py-0.5 tabular-nums" title="Saldo para mañana = total en caja − depósito">
+                                                                Mañana {formatCurrency(s.saldoManana)}
+                                                            </span>
+                                                        </div>
+                                                        <div className="grid grid-cols-3 gap-x-2 gap-y-1 mt-1">
+                                                            {dato('Caja inicio', s.inicio)}
+                                                            {dato('Efectivo hoy', s.efectivo, 'text-green-700')}
+                                                            {dato('Transf. hoy', s.transferencias, 'text-slate-700')}
+                                                            {dato('Egresos', s.egresos, s.egresos > 0 ? 'text-red-600' : 'text-slate-400')}
+                                                            {dato('Total en caja', s.enCaja, 'text-slate-900')}
+                                                            {s.cerroCaja ? dato('Depósito', s.deposito) : (
+                                                                <div className="min-w-0" title="El vendedor todavía no cierra su caja de este día">
+                                                                    <p className="text-[9px] font-bold uppercase text-slate-400">Depósito</p>
+                                                                    <p className="text-[11px] font-bold text-slate-400">Sin cierre</p>
+                                                                </div>
+                                                            )}
+                                                        </div>
                                                     </div>
                                                 ))}
                                             </div>
                                         ) : (
-                                            <p className="text-slate-400 italic text-center py-2">Sin datos para esta fecha.</p>
+                                            <p className="text-slate-400 italic text-center py-2">Sin movimientos para esta fecha.</p>
                                         )}
                                         {/* 🔧 CAMBIO 10: se quitó el botón "Ir a Control Contable"
                                             (pantalla eliminada junto con el rol Contabilidad). */}

@@ -6,6 +6,7 @@ import { supabase } from '../supabaseClient';
 import { useToast } from '@/components/ui/use-toast';
 import { cn } from '@/lib/utils';
 import { Checkbox } from '@/components/ui/checkbox';
+import { NOMBRE_CONSUMIDOR_FINAL, RUC_CONSUMIDOR_FINAL, esConsumidorFinal, esRucDeRelleno, parecidoAConsumidorFinal } from '@/utils/clientes';
 
 const ClientForm = ({ onCancel, clienteAEditar = null, onSuccess, user }) => {
   const { toast } = useToast();
@@ -33,7 +34,8 @@ const ClientForm = ({ onCancel, clienteAEditar = null, onSuccess, user }) => {
     esMayorista: false // 🔥 Nuevo campo de estado 🔥
   });
 
-  const RUCS_DE_RELLENO = ['099999999999', '0999999999', '9999999999', '9999999999999'];
+  // La única ficha sin cédula propia es CONSUMIDOR FINAL: su nombre y su número no se cambian.
+  const esFichaConsumidorFinal = esEdicion && esConsumidorFinal(clienteAEditar);
   const EMAIL_DE_RELLENO = 'sincorreo@gmail.com';
 
   useEffect(() => {
@@ -44,8 +46,8 @@ const ClientForm = ({ onCancel, clienteAEditar = null, onSuccess, user }) => {
         razonSocial: clienteAEditar.nombre || '',
         email: EMAIL_DE_RELLENO === emailViejo.toLowerCase() ? '' : emailViejo,
         sinEmail: !emailViejo || EMAIL_DE_RELLENO === emailViejo.toLowerCase(),
-        cedulaRuc: RUCS_DE_RELLENO.includes(rucViejo) ? '' : rucViejo,
-        sinRuc: esEdicion && (!rucViejo || RUCS_DE_RELLENO.includes(rucViejo)),
+        cedulaRuc: esFichaConsumidorFinal ? RUC_CONSUMIDOR_FINAL : esRucDeRelleno(rucViejo) ? '' : rucViejo,
+        sinRuc: esEdicion && !esFichaConsumidorFinal && (!rucViejo || esRucDeRelleno(rucViejo)),
         direccion: clienteAEditar.direccion || '',
         celular: clienteAEditar.telefono || '',
         sinCelular: esEdicion && !clienteAEditar.telefono,
@@ -71,15 +73,27 @@ const ClientForm = ({ onCancel, clienteAEditar = null, onSuccess, user }) => {
 
   const handleSubmit = async (e) => {
     e.preventDefault();
+    const nombre = formData.razonSocial.replace(/\s+/g, ' ').trim();
+    const esConsumidorFinalNuevo = !esEdicion && esConsumidorFinal({ nombre });
+    const ruc = esConsumidorFinalNuevo ? RUC_CONSUMIDOR_FINAL : formData.sinRuc ? '' : formData.cedulaRuc.trim();
+    const avisar = (title, description) => toast({ variant: "destructive", title, description, duration: 8000 });
+    if (!nombre) return avisar("Falta el nombre", "Escribe el nombre o razón social del cliente.");
+    if (!esFichaConsumidorFinal && !esConsumidorFinalNuevo && (esRucDeRelleno(ruc) || parecidoAConsumidorFinal(nombre))) {
+      return avisar(`Usa el cliente ${NOMBRE_CONSUMIDOR_FINAL}`, `Para ventas sin cédula no se crea otra ficha: en la orden elige ${NOMBRE_CONSUMIDOR_FINAL} y escribe el nombre de la persona en el Título.`);
+    }
+    const rucCambio = ruc !== String(clienteAEditar?.empresa || '').trim();
+    if (ruc && !esFichaConsumidorFinal && (!esEdicion || rucCambio) && ruc.length !== 10 && ruc.length !== 13) {
+      return avisar("Revisa la cédula o RUC", `La cédula tiene 10 números y el RUC 13. Escribiste ${ruc.length}.`);
+    }
     setLoading(true);
 
     try {
       const datosParaEnviar = {
-        nombre: formData.razonSocial,
+        nombre,
         email: formData.sinEmail ? null : formData.email,
         telefono: formData.sinCelular ? null : formData.celular,
         direccion: formData.direccion,
-        empresa: formData.sinRuc ? null : formData.cedulaRuc,
+        empresa: ruc || null,
         // Conservamos los valores de crédito intactos si no es admin/contabilidad
         permiteCredito: canEditCredit ? formData.permiteCredito : (clienteAEditar?.permiteCredito || false),
         limiteCredito: canEditCredit ? (formData.permiteCredito ? Number(formData.limiteCredito) : 0) : (clienteAEditar?.limiteCredito || 0),
@@ -87,50 +101,35 @@ const ClientForm = ({ onCancel, clienteAEditar = null, onSuccess, user }) => {
         es_mayorista: isAdmin ? formData.esMayorista : (clienteAEditar?.es_mayorista || false)
       };
 
-      let error;
-
-      if (clienteAEditar && clienteAEditar.id) {
-        const { error: updateError } = await supabase
-          .from('clientes')
-          .update(datosParaEnviar)
-          .eq('id', clienteAEditar.id); 
-        error = updateError;
-      } else {
-        // 🔧 FIX: esta búsqueda de duplicados ya existía, pero su resultado
-        // nunca se revisaba. Ahora si encuentra un cliente con el mismo
-        // nombre EXACTO, o el mismo RUC/Cédula REAL, avisa y no deja crear
-        // otro. Si marcaste "Sin RUC/Cédula", el valor se guarda como NULL de
-        // verdad — nunca cuenta como coincidencia entre distintos clientes.
-        let filtroExistentes = `nombre.eq.${formData.razonSocial}`;
-        if (!formData.sinRuc && formData.cedulaRuc) {
-            filtroExistentes += `,empresa.eq.${formData.cedulaRuc}`;
-        }
-
-        const { data: existentes } = await supabase
-          .from('clientes')
-          .select('id, nombre, empresa')
-          .or(filtroExistentes);
-
-        if (existentes && existentes.length > 0) {
-          const coincidencia = existentes[0];
-          toast({
-            variant: "destructive",
-            title: "⚠️ Cliente ya existe",
-            description: `Ya hay un cliente registrado como "${coincidencia.nombre}" (RUC/CI: ${coincidencia.empresa || 'sin RUC'}). Búscalo y edítalo en vez de crear uno nuevo.`,
-            duration: 6000,
-          });
+      // Una sola ficha por cédula/RUC y por nombre. Al editar solo se revisa el dato que cambió.
+      const buscarOtro = async (consulta) => {
+        const { data, error } = await (esEdicion ? consulta.neq('id', clienteAEditar.id) : consulta).limit(1);
+        if (error) throw error;
+        return data?.[0] || null;
+      };
+      const base = () => supabase.from('clientes').select('id, nombre, empresa');
+      const nombreCambio = nombre.toUpperCase() !== String(clienteAEditar?.nombre || '').trim().toUpperCase();
+      let repetido = ruc && (!esEdicion || rucCambio) ? await buscarOtro(base().eq('empresa', ruc)) : null;
+      if (!repetido && (!esEdicion || nombreCambio)) repetido = await buscarOtro(base().ilike('nombre', nombre.replace(/[\\%_]/g, '\\$&')));
+      if (repetido) {
+        avisar("Este cliente ya existe", `Ya está registrado como "${repetido.nombre}" (cédula/RUC: ${repetido.empresa || 'sin registrar'}). ${esEdicion ? 'Si es la misma persona, un Administrador puede unir las dos fichas desde Clientes.' : 'Búscalo y edítalo en vez de crear uno nuevo.'}`);
+        setLoading(false);
+        return;
+      }
+      // La cédula y el RUC de una persona natural son el mismo número (el RUC termina en 001).
+      if (ruc && (!esEdicion || rucCambio)) {
+        const pareja = ruc.length === 10 ? `${ruc}001` : ruc.endsWith('001') ? ruc.slice(0, 10) : null;
+        const misma = pareja ? await buscarOtro(base().eq('empresa', pareja)) : null;
+        if (misma && !window.confirm(`"${misma.nombre}" ya está registrado con ${pareja}, que es la misma persona (cédula y RUC). ¿Seguro que quieres otra ficha?`)) {
           setLoading(false);
           return;
         }
-
-        const { error: insertError } = await supabase
-          .from('clientes')
-          .insert([datosParaEnviar])
-          .select(); 
-        
-        error = insertError;
       }
 
+      const { data: guardado, error } = await (esEdicion
+        ? supabase.from('clientes').update(datosParaEnviar).eq('id', clienteAEditar.id).select().single()
+        : supabase.from('clientes').insert([datosParaEnviar]).select().single());
+      if (error?.code === '23505') throw new Error('Ya existe un cliente con esa cédula/RUC. Búscalo por su número.');
       if (error) throw error;
 
       toast({
@@ -139,17 +138,7 @@ const ClientForm = ({ onCancel, clienteAEditar = null, onSuccess, user }) => {
         duration: 3000,
       });
 
-      if (onSuccess) {
-        const { data: nuevoCliente } = await supabase
-            .from('clientes')
-            .select('*')
-            .eq('nombre', formData.razonSocial)
-            .order('created_at', { ascending: false })
-            .limit(1)
-            .single();
-            
-        onSuccess(nuevoCliente); 
-      }
+      if (onSuccess) onSuccess(guardado);
       if (onCancel) onCancel();
       
     } catch (error) {
@@ -193,7 +182,7 @@ const ClientForm = ({ onCancel, clienteAEditar = null, onSuccess, user }) => {
                 <label className="text-sm font-semibold text-slate-700 flex items-center gap-2">
                   Razón Social / Nombre
                 </label>
-                <input required name="razonSocial" value={formData.razonSocial} onChange={handleChange} className="w-full px-3 py-2 border border-slate-300 rounded-md focus:ring-2 focus:ring-blue-500 outline-none" placeholder="Ej: Juan Pérez o Empresa S.A." />
+                <input required readOnly={esFichaConsumidorFinal} name="razonSocial" value={formData.razonSocial} onChange={handleChange} className="w-full px-3 py-2 border border-slate-300 rounded-md focus:ring-2 focus:ring-blue-500 outline-none" placeholder="Ej: Juan Pérez o Empresa S.A." />
               </div>
 
               <div className="space-y-2">
@@ -201,14 +190,14 @@ const ClientForm = ({ onCancel, clienteAEditar = null, onSuccess, user }) => {
                     <label className="text-sm font-semibold text-slate-700 flex items-center gap-2">
                       <FileText className="h-4 w-4 text-slate-400" /> Cédula o RUC
                     </label>
-                    {esEdicion && (
+                    {esEdicion && !esFichaConsumidorFinal && (
                     <label className="flex items-center gap-1.5 text-xs text-slate-500 cursor-pointer select-none">
                         <input type="checkbox" name="sinRuc" checked={formData.sinRuc} onChange={(e) => setFormData(prev => ({ ...prev, sinRuc: e.target.checked, cedulaRuc: e.target.checked ? '' : prev.cedulaRuc }))} className="h-3.5 w-3.5" />
                         Sin RUC/Cédula
                     </label>
                     )}
                 </div>
-                <input required={!formData.sinRuc} disabled={formData.sinRuc} name="cedulaRuc" value={formData.cedulaRuc} onChange={handleChange} maxLength={13} className="w-full px-3 py-2 border border-slate-300 rounded-md focus:ring-2 focus:ring-blue-500 outline-none disabled:bg-slate-100 disabled:text-slate-400" placeholder="Ej: 0991234567001" />
+                <input required={!formData.sinRuc} disabled={formData.sinRuc || esFichaConsumidorFinal} name="cedulaRuc" value={formData.cedulaRuc} onChange={handleChange} maxLength={13} className="w-full px-3 py-2 border border-slate-300 rounded-md focus:ring-2 focus:ring-blue-500 outline-none disabled:bg-slate-100 disabled:text-slate-400" placeholder="Ej: 0991234567001" />
               </div>
 
               <div className="space-y-2">

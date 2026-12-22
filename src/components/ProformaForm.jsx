@@ -6,7 +6,9 @@ import { Input } from '@/components/ui/Text';
 import TarifasVolumen from './TarifasVolumen';
 import StockProducto, { useStockDeProductos } from './StockProducto';
 import { useModulo } from '@/utils/empresa';
-import { componentesDelCatalogo } from '@/utils/inventarioOrden';
+import { elegirVariante, lineaDesdeCatalogo } from '@/utils/inventarioOrden';
+import { completarLineaDesdeCatalogo, conMedidaYTotalCotizado } from '@/utils/lineaCatalogo';
+import SelectorVariante from './VarianteProducto';
 import { minimoDeLinea, cobraMinimo, formatoPrecio } from '@/utils/preciosProducto';
 import { buscarEnCatalogo } from '@/utils/buscarCatalogo';
 import { Switch } from '@/components/ui/switch';
@@ -190,6 +192,14 @@ const ProformaForm = ({ onSuccess, onCancel, clients = [], staffUsers = [], orde
       }
     }
   }, [initialData, user]);
+
+  useEffect(() => {
+    if (!initialData || !catalogItems.length) return;
+    setProducts(prev => {
+      const completos = prev.map(p => completarLineaDesdeCatalogo(p, catalogItems, { mayorista: esMayorista }));
+      return completos.some((p, i) => p !== prev[i]) ? completos : prev;
+    });
+  }, [initialData, catalogItems]);
 
   // 🔧 SINCRONIZADO CON ORDERFORM: misma matemática de "precios incluyen IVA",
   // adaptada al sistema de descuentos propio de Proforma (que Orden no tiene).
@@ -399,7 +409,7 @@ const ProformaForm = ({ onSuccess, onCancel, clients = [], staffUsers = [], orde
             precio_minimo: Number(item.precio_minimo) || 0,
             precioMinimoManual: item.es_por_metro ? minCatalogoItem : '',
             total: item.es_por_metro ? 0 : parseFloat((computedPrice * (minQty > 0 ? minQty : 1)).toFixed(2)),
-            componentes: componentesDelCatalogo(item), catalogo_id: item.id
+            ...lineaDesdeCatalogo(item), catalogo_id: item.id
         };
 
         if (emptyIndex !== -1) { 
@@ -459,7 +469,7 @@ const ProformaForm = ({ onSuccess, onCancel, clients = [], staffUsers = [], orde
               precio_minimo: Number(product.precio_minimo) || 0,
               precioMinimoManual: product.es_por_metro ? minCatalogoProduct : '',
               total: product.es_por_metro ? 0 : parseFloat(((minQty > 0 ? minQty : 1) * computedPrice).toFixed(2)),
-              componentes: componentesDelCatalogo(product), catalogo_id: product.id, cobrarMinimo: undefined
+              ...lineaDesdeCatalogo(product), catalogo_id: product.id, cobrarMinimo: undefined, ajusteManual: undefined, conservarTotal: undefined
           };
           if (index === newProducts.length - 1) newProducts.push({ cantidad: 1, descripcion: '', observaciones: '', precioUnitario: 0, total: 0, base: '', altura: '', venta_minima: 1, es_por_metro: false, precio_minimo: 0, precioMinimoManual: '' });
           return newProducts;
@@ -472,6 +482,11 @@ const ProformaForm = ({ onSuccess, onCancel, clients = [], staffUsers = [], orde
         const newProducts = [...prev];
         let item = { ...newProducts[index], [field]: value };
         
+        if (item.conservarTotal && (field === 'base' || field === 'altura')) {
+            newProducts[index] = conMedidaYTotalCotizado(item, esMayorista); return newProducts;
+        }
+        if (field === 'cantidad' || field === 'ajusteManual') item.conservarTotal = undefined;
+
         const q = parseFloat(item.cantidad) || 0; 
         const b = parseFloat(item.base) || 0; 
         const a = parseFloat(item.altura) || 0; 
@@ -542,6 +557,8 @@ const ProformaForm = ({ onSuccess, onCancel, clients = [], staffUsers = [], orde
     });
   };
 
+  const cambiarVariante = (index, nombre) => setProducts(prev => prev.map((p, i) => (i === index ? elegirVariante(p, nombre) : p)));
+
   const handleQuantityBlur = (index, value) => {
       const item = products[index]; if (!item.descripcion) return;
       const min = item.venta_minima !== undefined && item.venta_minima !== null ? parseInt(item.venta_minima, 10) : 1;
@@ -551,7 +568,7 @@ const ProformaForm = ({ onSuccess, onCancel, clients = [], staffUsers = [], orde
       if (qty > 0 && min > 0 && qty < min) { 
           toast({ title: "Venta Mínima", description: `Este producto exige mínimo ${min} unidades.`, variant: "destructive" }); 
           updateProduct(index, 'cantidad', min); 
-      } else {
+      } else if (String(qty) !== String(item.cantidad)) {
           updateProduct(index, 'cantidad', qty);
       }
   };
@@ -762,6 +779,8 @@ const ProformaForm = ({ onSuccess, onCancel, clients = [], staffUsers = [], orde
                                       {row.observaciones}
                                   </div>
                               )}
+
+                              {conInventario && <SelectorVariante producto={row} onElegir={nombre => cambiarVariante(idx, nombre)} />}
 
                               {row.es_por_metro && (
                                   <div className="flex flex-wrap items-center gap-2 mt-2 bg-purple-50 p-2 rounded-md border border-purple-200">
