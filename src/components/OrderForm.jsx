@@ -930,7 +930,7 @@ const OrderForm = ({ currentUser, clients = [], staffUsers = [], orders = [], on
       let metodoFinal = abonoFormData.metodoPago;
       if (requiresComprobante(abonoFormData.metodoPago) && abonoFormData.referencia.trim()) metodoFinal = `${abonoFormData.metodoPago} - Ref: ${abonoFormData.referencia}`;
 
-      const nuevoAbono = { monto: montoNum, metodoPago: metodoFinal, fecha: `${abonoFormData.fecha}T12:00:00`, nota: abonoFormData.nota, cobrador: currentUser.name, cobrador_id: currentUser.id };
+      const nuevoAbono = { id: Date.now(), monto: montoNum, metodoPago: metodoFinal, fecha: `${abonoFormData.fecha}T12:00:00`, nota: abonoFormData.nota, cobrador: currentUser.name, cobrador_id: currentUser.id };
       const newAbonos = [...abonos, nuevoAbono]; setAbonos(newAbonos);
 
       if (abonoComprobantes.length > 0) {

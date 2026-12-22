@@ -1078,7 +1078,7 @@ const OrderDetailsModal = ({ order, user, staffUsers = [], clients = [], orders 
           if (!abono.fecha) return;
           eventos.push({
               icono: Receipt, color: 'text-teal-600', bg: 'bg-teal-50', borde: 'border-teal-200',
-              titulo: `Abono #${idx + 1}: $${Number(abono.monto).toFixed(2)}`, fecha: momentoDelAbono(abono) || abono.fecha,
+              titulo: `Abono #${idx + 1}: $${Number(abono.monto).toFixed(2)}`, fecha: momentoDelAbono(abono) || abono.fecha, sinHora: !momentoDelAbono(abono),
               detalle: [abono.cobrador, abono.metodoPago].filter(Boolean).join(' — ') || null
           });
       });
@@ -1233,7 +1233,7 @@ const OrderDetailsModal = ({ order, user, staffUsers = [], clients = [], orders 
                         </div>
                         <div className="grid grid-cols-[140px_1fr] gap-2"><span className="font-bold text-right text-slate-600">Fecha:</span><span className="text-slate-900">{formatDateFull(order.createdAt || order.created_at)}</span></div>
                         <div className="grid grid-cols-[140px_1fr] gap-2"><span className="font-bold text-right text-slate-600">Fecha entrega:</span><span className={`${getFechaEntregaColor().texto} font-bold`}>{formatDateFull(order.fechaEntrega || order.fecha_entrega)} <span className={`text-xs ml-1 font-normal ${getFechaEntregaColor().chip}`}>{calculateDaysDiff(order.fechaEntrega || order.fecha_entrega)}</span></span></div>
-                         <div className="grid grid-cols-[140px_1fr] gap-2"><span className="font-bold text-right text-slate-600">Fecha Finaliz:</span><span className="text-slate-900">{isFinalizada ? formatDateFull(order.finalizada_at || order.updatedAt || order.updated_at) : ''}</span></div>
+                         <div className="grid grid-cols-[140px_1fr] gap-2"><span className="font-bold text-right text-slate-600">Fecha Finaliz:</span><span className="text-slate-900">{isFinalizada ? formatDateFull(order.finalizada_at || order.updatedAt || order.updated_at) : order.status === 'ARCHIVADA' ? formatDateFull(order.finalizada_at) : ''}</span></div>
                         
                         <div className="grid grid-cols-[140px_1fr] gap-2 mt-4">
                             <span className="font-bold text-right text-slate-600">Cliente:</span>
@@ -1323,7 +1323,7 @@ const OrderDetailsModal = ({ order, user, staffUsers = [], clients = [], orders 
                                                 </div>
                                                 <div className="pb-4 pt-0.5">
                                                     <div className={`text-xs font-bold ${ev.color}`}>{ev.titulo}</div>
-                                                    <div className="text-[11px] text-slate-500 font-mono">{formatDateFull(ev.fecha)}</div>
+                                                    <div className="text-[11px] text-slate-500 font-mono">{ev.sinHora ? formatDateOnly(ev.fecha) : formatDateFull(ev.fecha)}</div>
                                                     {ev.detalle && <div className="text-[11px] text-slate-400">{ev.detalle}</div>}
                                                 </div>
                                             </div>
