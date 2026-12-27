@@ -8,6 +8,7 @@ import { useToast } from '@/components/ui/use-toast'
 import { cn } from '@/lib/utils'
 import ClientExpedienteModal from './ClientExpedienteModal'
 import FusionarClientesModal from './FusionarClientesModal'
+import { buscarClientes } from '@/utils/buscarClientes';
 import { contarOrdenesPorCliente, esConsumidorFinal, ordenEsDeCliente } from '@/utils/clientes'
 
 const ClientsPanel = ({ clients = [], orders = [], user, onCreateNew, onEditClient, onViewOrder, initialExpedienteClientId, onExpedienteOpened, onClientsChanged }) => {
@@ -30,19 +31,9 @@ const ClientsPanel = ({ clients = [], orders = [], user, onCreateNew, onEditClie
 
   // 🔥 FILTRADO Y CÁLCULO DE ÓRDENES POR CLIENTE 🔥
   const ordenesPorCliente = useMemo(() => contarOrdenesPorCliente(clients, orders), [clients, orders]);
-  const clientesFiltrados = useMemo(() => {
+  const { lista: clientesFiltrados, parecidos } = useMemo(() => {
       const clientsWithCounts = clients.map(cliente => ({ ...cliente, orderCount: ordenesPorCliente[cliente.id] || 0 }));
-
-      // 2. Luego, aplicamos la búsqueda por texto
-      return clientsWithCounts.filter(cliente => {
-          const texto = searchTerm.toLowerCase();
-          return (
-              cliente.nombre?.toLowerCase().includes(texto) ||
-              cliente.empresa?.toLowerCase().includes(texto) ||
-              cliente.email?.toLowerCase().includes(texto) ||
-              cliente.telefono?.toLowerCase().includes(texto)
-          );
-      });
+      return buscarClientes(clientsWithCounts, searchTerm);
   }, [clients, ordenesPorCliente, searchTerm]);
 
   // 🔥 LÓGICA DE ORDENAMIENTO 🔥
@@ -214,6 +205,11 @@ const ClientsPanel = ({ clients = [], orders = [], user, onCreateNew, onEditClie
           <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-slate-400" />
           <Input placeholder="Buscar por nombre, RUC o email..." className="pl-10 w-full border-slate-200 bg-slate-50" value={searchTerm} onChange={(e) => setSearchTerm(e.target.value)} />
         </div>
+        {parecidos && (
+          <p className="text-sm text-amber-800 bg-amber-50 border border-amber-200 rounded-md px-3 py-2">
+            Ningún cliente tiene todas esas palabras. Estos son los más parecidos:
+          </p>
+        )}
       </div>
 
       {/* TABLA PRINCIPAL */}

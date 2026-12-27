@@ -38,6 +38,7 @@ import {
 import { getValidSellers } from '@/lib/utils';
 import { quienCobroLaOrden } from '@/utils/movimientosDia';
 import { esConsumidorFinal } from '@/utils/clientes';
+import { buscarClientes } from '@/utils/buscarClientes';
 
 const getLocalDate = () => {
     const d = new Date();
@@ -804,7 +805,7 @@ const OrderForm = ({ currentUser, clients = [], staffUsers = [], orders = [], on
   const removeProduct = (idx) => { setFormData(prev => { if (prev.productos.length <= 1) return prev; return { ...prev, productos: prev.productos.filter((_, i) => i !== idx) }; }); };
   const addProduct = () => { setFormData(prev => ({ ...prev, productos: [...prev.productos, { descripcion: '', precioUnitario: '', cantidad: 1, base: '', altura: '', total: 0, venta_minima: 1, es_por_metro: false, precio_minimo: 0, precioMinimoManual: '', observaciones: '' }] })); };
 
-  const filteredClients = localClients.filter(c => c.nombre.toLowerCase().includes(searchTerm.toLowerCase()) || (c.empresa && c.empresa.toLowerCase().includes(searchTerm.toLowerCase())));
+  const { lista: filteredClients, parecidos: clientesParecidos } = useMemo(() => buscarClientes(localClients, searchTerm), [localClients, searchTerm]);
 
   const handleSelectClient = (client) => {
     const isWholesale = client.es_mayorista || false;
@@ -1346,6 +1347,7 @@ const OrderForm = ({ currentUser, clients = [], staffUsers = [], orders = [], on
                    
                    {isSearching && (
                        <div className="absolute z-50 w-full md:w-1/2 mt-1 bg-white border border-slate-300 rounded shadow-lg max-h-60 overflow-y-auto">
+                           {clientesParecidos && <div className="px-3 py-1.5 text-xs text-amber-800 bg-amber-50 border-b border-amber-200">Nadie tiene todas esas palabras. Los más parecidos:</div>}
                            {filteredClients.length > 0 ? filteredClients.map(c => (
                                <div key={c.id} className="px-3 py-2 hover:bg-slate-100 cursor-pointer text-sm border-b border-slate-50" onClick={() => handleSelectClient(c)}>
                                    <div className="font-bold text-slate-800">{c.nombre}</div>

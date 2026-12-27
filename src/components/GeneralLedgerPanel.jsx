@@ -4,6 +4,7 @@ import { supabase } from '../supabaseClient';
 import { Calendar as CalendarIcon, Printer, Loader2, BookOpen, DollarSign, Building, TrendingDown, Filter, Users, Search } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { cn } from '@/lib/utils';
+import { coincideBusqueda } from '@/utils/buscarClientes';
 import { horaCorta, ordenarPorMomento, claseMetodo, claseNota, movimientosDeOrdenes, movimientosDeVales, retiroDeOrden } from '@/utils/movimientosDia';
 
 const FILTROS = ['TODOS', 'EFECTIVO', 'BANCOS / TRANSFERENCIAS', 'SOLO INGRESOS', 'SOLO EGRESOS'];
@@ -43,8 +44,7 @@ const GeneralLedgerPanel = ({ orders = [], staffUsers = [], user }) => {
 
       const matchingOrders = orders.filter(o => {
           const numOrden = String(o.orderNumber || o.order_number || o.id || '').toLowerCase();
-          const cliente = String(o.cliente || o.cliente_nombre || '').toLowerCase();
-          return numOrden.includes(term) || cliente.includes(term);
+          return numOrden.includes(term) || coincideBusqueda(term, o.cliente || o.cliente_nombre, o.tipoLetrero || o.tipo_trabajo);
       });
 
       const resultados = [];
@@ -200,7 +200,7 @@ const GeneralLedgerPanel = ({ orders = [], staffUsers = [], user }) => {
           const term = filtroOrden.trim().toLowerCase();
           filtradas = filtradas.filter(tx => 
               tx.orden.toLowerCase().includes(term) || 
-              (tx.cliente || '').toLowerCase().includes(term)
+              coincideBusqueda(term, tx.cliente, tx.titulo)
           );
       }
 

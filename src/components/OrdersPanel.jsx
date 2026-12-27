@@ -13,6 +13,7 @@ import { useToast } from '@/components/ui/use-toast';
 import { supabase } from '../supabaseClient';
 import { isUserInList } from '@/utils/userMatch';
 import { cambioDeEstado } from '@/utils/historialEstados';
+import { coincideBusqueda } from '@/utils/buscarClientes';
 import {
   AlertDialog,
   AlertDialogAction,
@@ -240,9 +241,8 @@ const OrdersPanel = ({
 
       const matchesSearch = 
         idStr.toLowerCase().includes(searchLower) ||
-        clienteStr.toLowerCase().includes(searchLower) ||
         rucStr.toLowerCase().includes(searchLower) ||
-        tituloStr.toLowerCase().includes(searchLower) ||
+        coincideBusqueda(searchTerm, clienteStr, tituloStr) ||
         vendedorStr.toLowerCase().includes(searchLower) ||
         nombresVendedoresReales.toLowerCase().includes(searchLower);
 

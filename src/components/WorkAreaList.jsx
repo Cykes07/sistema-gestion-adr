@@ -3,6 +3,7 @@ import { Search, ChevronLeft, ChevronRight, Play, PackageSearch, PackageCheck, F
 import { Button } from '@/components/ui/button';
 import { cn } from '@/lib/utils';
 import { isUserInList } from '@/utils/userMatch';
+import { coincideBusqueda } from '@/utils/buscarClientes';
 
 // Helper para obtener la fecha local exacta sin errores de zona horaria
 const getLocalDate = () => {
@@ -218,9 +219,7 @@ const WorkAreaList = ({
     const lowerTerm = searchTerm.toLowerCase();
     return rawFilteredOrders.filter(order => {
       const orderId = (order.order_number || order.orderNumber || order.id || '').toString();
-      const client = (order.cliente || order.cliente_nombre || '').toLowerCase();
-      const title = (order.tipoLetrero || order.tipo_trabajo || '').toLowerCase();
-      return orderId.includes(lowerTerm) || client.includes(lowerTerm) || title.includes(lowerTerm);
+      return orderId.includes(lowerTerm) || coincideBusqueda(searchTerm, order.cliente || order.cliente_nombre, order.tipoLetrero || order.tipo_trabajo);
     });
   }, [rawFilteredOrders, searchTerm]);
 

@@ -11,6 +11,7 @@ import { completarLineaDesdeCatalogo, conMedidaYTotalCotizado } from '@/utils/li
 import SelectorVariante from './VarianteProducto';
 import { minimoDeLinea, cobraMinimo, formatoPrecio } from '@/utils/preciosProducto';
 import { buscarEnCatalogo } from '@/utils/buscarCatalogo';
+import { buscarClientes } from '@/utils/buscarClientes';
 import { Switch } from '@/components/ui/switch';
 import { Checkbox } from '@/components/ui/checkbox';
 import { useToast } from '@/components/ui/use-toast';
@@ -278,7 +279,7 @@ const ProformaForm = ({ onSuccess, onCancel, clients = [], staffUsers = [], orde
       setImagenes(prev => prev.filter((_, i) => i !== index));
   };
 
-  const filteredClients = localClients.filter(c => c.nombre.toLowerCase().includes(clientSearch.toLowerCase()) || (c.empresa && c.empresa.toLowerCase().includes(clientSearch.toLowerCase())));
+  const { lista: filteredClients, parecidos: clientesParecidos } = useMemo(() => buscarClientes(localClients, clientSearch), [localClients, clientSearch]);
   
   // 🔧 SINCRONIZADO CON ORDERFORM: redondea hacia arriba en incrementos de $0.50,
   // para que los totales por metro cuadrado se vean igual que en una orden real.
@@ -675,6 +676,7 @@ const ProformaForm = ({ onSuccess, onCancel, clients = [], staffUsers = [], orde
                     </div>
                     {showClientSuggestions && clientSearch.length > 1 && filteredClients.length > 0 && (
                       <div className="absolute z-20 w-full bg-white border border-slate-200 rounded-md shadow-xl mt-1 max-h-60 overflow-y-auto">
+                        {clientesParecidos && <div className="px-4 py-1.5 text-xs text-amber-800 bg-amber-50 border-b border-amber-200">Nadie tiene todas esas palabras. Los más parecidos:</div>}
                         {filteredClients.map(client => { const displayId = findClientId(client) || 'S/N'; return ( <div key={client.id} className="px-4 py-3 hover:bg-blue-50 cursor-pointer text-sm border-b border-slate-100 last:border-0" onMouseDown={(e) => { e.preventDefault(); handleClientSelect(client); }}><div className="font-bold text-slate-800">{client.nombre || client.razonSocial || client.full_name}</div><div className="text-xs text-slate-500">ID: {displayId}</div></div> ); })}
                       </div>
                     )}

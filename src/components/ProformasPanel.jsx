@@ -1,5 +1,6 @@
 import React, { useState, useMemo, useEffect } from 'react';
 import { monedaActual } from '@/utils/empresa'; // 🔧 moneda de Configuración de la Empresa
+import { coincideBusqueda } from '@/utils/buscarClientes';
 import { 
   Eye, Edit, Trash2, Plus, Printer, FileSpreadsheet,
   ChevronLeft, ChevronRight, RotateCcw, Calendar as CalendarIcon,
@@ -95,14 +96,13 @@ const ProformasPanel = ({
       
       const matchesSearch = 
         (proforma.proformaNumber ? proforma.proformaNumber.toString() : proforma.id).toLowerCase().includes(searchLower) ||
-        cName.includes(searchLower) ||
-        String(proforma.titulo || proforma.tipo_trabajo || '').toLowerCase().includes(searchLower) || // 🔧 (26-oct) buscar por título
+        coincideBusqueda(searchTerm, cName, proforma.titulo || proforma.tipo_trabajo) ||
         (proforma.responsable && proforma.responsable.toLowerCase().includes(searchLower));
 
       if (!matchesSearch) return false;
 
       if (statusFilter.length > 0 && !statusFilter.includes(proforma.status)) return false;
-      if (clientFilter && !cName.includes(clientFilter.toLowerCase())) return false;
+      if (clientFilter && !coincideBusqueda(clientFilter, cName)) return false;
       if (responsibleFilter && (!proforma.responsable || !proforma.responsable.toLowerCase().includes(responsibleFilter.toLowerCase()))) return false;
 
       if (startDate) {

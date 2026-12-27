@@ -7,6 +7,7 @@ import { useToast } from '@/components/ui/use-toast';
 import { cn } from '@/lib/utils';
 import { Card, CardContent } from '@/components/ui/card';
 import { isUserInList } from '@/utils/userMatch';
+import { coincideBusqueda } from '@/utils/buscarClientes';
 import { momentoDelDia, horaCorta, ordenarPorMomento, claseMetodo, claseNota, movimientosDeOrdenes } from '@/utils/movimientosDia';
 
 // 🔥 BÚSQUEDA INTELIGENTE DE NOMBRES 🔥
@@ -308,8 +309,7 @@ const DailyReport = ({ orders = [], user, onViewOrder, onDataChanged }) => {
       const term = txSearchTerm.trim().toLowerCase();
       if (!term) return allTransactions;
       return allTransactions.filter(tx =>
-          String(tx.description || '').toLowerCase().includes(term) ||
-          String(tx.details || '').toLowerCase().includes(term) ||
+          coincideBusqueda(term, tx.description, tx.details) ||
           String(tx.orderNumber || '').toLowerCase().includes(term)
       );
   }, [allTransactions, txSearchTerm]);
