@@ -98,6 +98,8 @@ const todosPagosVerificados = (order) => {
 // crédito vencido = impaga, o sin cobrar) NO se puede finalizar: al cerrarla queda en
 // 'POR COBRAR' hasta que el saldo llegue a 0. MISMA lógica en App.jsx y OrderDetailsModal.jsx.
 const CLAVE_DIA_SESION = 'sesionDelDia';
+// Solo en esta computadora: sin `scope`, Supabase cierra la sesión de ese usuario en TODAS las computadoras.
+const cerrarSesionLocal = () => supabase.auth.signOut({ scope: 'local' }).catch(() => {});
 const diaDeHoy = () => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
 
 const saldoPendienteOrden = (order) => {
@@ -273,6 +275,21 @@ function App() {
     setOrders(prev => prev.map(o => o.id === id ? enriquecerOrden(data) : o));
   };
 
+  // Si la base ya no reconoce la sesión, se vuelve al login: sin esto la pantalla seguía abierta, pero nada cargaba
+  // ni se guardaba. Un corte de internet no cuenta: ahí la sesión se conserva.
+  const salirSiSesionPerdida = async () => {
+    const { data, error } = await supabase.auth.getSession();
+    if (data?.session || (error && ![400, 401, 403].includes(error.status))) return false;
+    const estabaDentro = !!localStorage.getItem('currentUser');
+    setUser(null);
+    setAllowedViews([]);
+    localStorage.removeItem('currentUser');
+    localStorage.removeItem(CLAVE_DIA_SESION);
+    sessionStorage.removeItem('currentView');
+    if (estabaDentro) toast({ title: 'Tu sesión se cerró', description: 'Vuelve a iniciar sesión para seguir trabajando.', variant: 'destructive' });
+    return true;
+  };
+
   const fetchAllData = async (userOverride = null) => {
     const currentUser = userOverride || user;
     if (!currentUser) return;
@@ -323,6 +340,7 @@ function App() {
       ultimaCargaRef.current = Date.now();
     } catch (error) {
       console.error("Error cargando datos:", error);
+      if (await salirSiSesionPerdida()) return;
       // 🔧 FIX (bug reportado): antes esto quedaba SOLO en la consola — el
       // usuario veía datos viejos/incompletos (ej. un cliente recién creado
       // "desaparecido") sin ningún aviso de que algo falló al cargar.
@@ -349,7 +367,7 @@ function App() {
     let savedUser = localStorage.getItem('currentUser');
     // La sesión dura solo el día en que se inició: al prender la PC al día siguiente pide usuario y contraseña.
     if (savedUser && localStorage.getItem(CLAVE_DIA_SESION) !== diaDeHoy()) {
-        supabase.auth.signOut().catch(() => {});
+        cerrarSesionLocal();
         localStorage.removeItem('currentUser');
         localStorage.removeItem(CLAVE_DIA_SESION);
         sessionStorage.removeItem('currentView');
@@ -549,7 +567,14 @@ function App() {
   };
 
   const handleLogin = (userData) => { setUser(userData); localStorage.setItem('currentUser', JSON.stringify(userData)); localStorage.setItem(CLAVE_DIA_SESION, diaDeHoy()); setCurrentView('inicio'); sessionStorage.setItem('currentView', 'inicio'); fetchUserPermissions(userData.role); fetchAllData(userData); };
-  const handleLogout = () => { setUser(null); setAllowedViews([]); localStorage.removeItem('currentUser'); localStorage.removeItem(CLAVE_DIA_SESION); sessionStorage.removeItem('currentView'); supabase.auth.signOut().catch(() => {}); };
+  const handleLogout = () => { setUser(null); setAllowedViews([]); localStorage.removeItem('currentUser'); localStorage.removeItem(CLAVE_DIA_SESION); sessionStorage.removeItem('currentView'); cerrarSesionLocal(); };
+
+  useEffect(() => {
+    const { data } = supabase.auth.onAuthStateChange((evento, session) => {
+      if (!session && (evento === 'SIGNED_OUT' || evento === 'INITIAL_SESSION')) setTimeout(salirSiSesionPerdida, 0);
+    });
+    return () => data.subscription.unsubscribe();
+  }, []);
 
   // Si la PC quedó suspendida y se vuelve al sistema otro día, también se pide iniciar sesión.
   useEffect(() => {
